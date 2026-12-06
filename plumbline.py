@@ -106,7 +106,7 @@ DEFAULT_CONFIG = {
         "off_mode": 0,
         "min_on_s": 4.0,
         "restore_on_exit": True,
-        "apply_on_connect": {"159": 1, "158": 0},
+        "apply_on_connect": {"159": 1, "158": 0, "86": 0, "87": 0},
     },
 }
 
