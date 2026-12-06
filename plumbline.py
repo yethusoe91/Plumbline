@@ -784,7 +784,7 @@ class StatusFilter:
         if raw != self._candidate:
             self._candidate = raw
             self._since = now
-        elif now - self._since >= self.hold_s:
+        elif now - self._since >= (self.hold_s if raw > self.level else min(0.4, self.hold_s)):
             self.level = raw
             self._candidate = None
         return self.level
@@ -992,7 +992,7 @@ class Session:
         return max(0.0, self.cfg["repeat_s"] - (now - self._last_slouch_alert))
 
     def take_slouch_alert(self, now: float) -> bool:
-        if not self.slouch_alerting(now):
+        if not self.slouch_alerting(now) or self._last_bad is None or now - self._last_bad > 0.3:
             return False
         if self._last_slouch_alert is None or now - self._last_slouch_alert >= self.cfg["repeat_s"]:
             self._last_slouch_alert = now
@@ -2642,6 +2642,7 @@ class App:
                 disp = self.config["display"]
                 if not self.fullscreen:
                     window.setContentSize_((disp["width"], disp["height"]))
+                NSApplication.sharedApplication().deactivate()
         except Exception as exc:
             print(f"[display] window styling failed: {exc}", file=sys.stderr)
         self.match_screen_scale()
