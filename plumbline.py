@@ -1904,7 +1904,8 @@ class Hud:
 
     def icon_button(self, canvas, x0, y0, x1, y1, kind: str, action: str, color=None) -> None:
         hovered = self._hovered(x0, y0, x1, y1)
-        cv2.circle(canvas, (self.X((x0 + x1) / 2), self.Y((y0 + y1) / 2)), self.L((x1 - x0) / 2), C_TRACK if hovered else C_TILE, -1, cv2.LINE_AA)
+        if hovered:
+            cv2.circle(canvas, (self.X((x0 + x1) / 2), self.Y((y0 + y1) / 2)), self.L((x1 - x0) / 2), C_TRACK, -1, cv2.LINE_AA)
         self.glyph(canvas, kind, (x0 + x1) / 2, (y0 + y1) / 2, 8, color or (C_TEXT if hovered else C_SOFT))
         self._register(x0, y0, x1, y1, action)
 
@@ -2259,29 +2260,45 @@ class Hud:
         finally:
             self.ox, self.oy, self.s = saved
 
+    def brand(self, canvas, st: HudState, x: float) -> float:
+        color = C_NEUTRAL if st.paused or st.level is None else self.level_color
+        cx = x + 9
+        cv2.line(canvas, (self.X(cx), self.Y(24)), (self.X(cx), self.Y(30)), C_SOFT, self.L(2), cv2.LINE_AA)
+        diamond = np.array([(self.X(cx), self.Y(30)), (self.X(cx - 7), self.Y(39)), (self.X(cx), self.Y(49)), (self.X(cx + 7), self.Y(39))])
+        cv2.fillPoly(canvas, [diamond], color, cv2.LINE_AA)
+        return x + 24 + self.text(canvas, APP_NAME, x + 24, 43, 16, C_TEXT, 3) / self.s
+
     def tabs(self, canvas, st: HudState) -> None:
-        x = 20.0
-        for key, label in (("dashboard", "Dashboard"), ("history", "History"), ("settings", "Settings"), ("info", "Info")):
-            w = self.text_w(label, 14, 2) / self.s + 32
+        x = self.brand(canvas, st, 24.0) + 24
+        items = (("dashboard", "Dashboard"), ("history", "History"), ("settings", "Settings"), ("info", "Info"))
+        widths = [self.text_w(label, 13, 2) / self.s + 28 for _, label in items]
+        self.box(canvas, x, 20, x + sum(widths) + 6, 54, 17, C_TILE)
+        x += 3
+        for (key, label), w in zip(items, widths):
             active = st.tab == key
-            hovered = self._hovered(x, 20, x + w, 54)
+            hovered = self._hovered(x, 23, x + w, 51)
             if active or hovered:
-                self.box(canvas, x, 20, x + w, 54, 17, C_TRACK if active else C_TILE)
-            self.text(canvas, label, x + w / 2, 42, 14, C_TEXT if active else C_DIM, 2, align="center")
+                self.box(canvas, x, 23, x + w, 51, 14, C_TRACK if active else C_LINE)
+            self.text(canvas, label, x + w / 2, 42, 13, C_TEXT if active else C_DIM, 2, align="center")
             self._register(x, 20, x + w, 54, f"tab:{key}")
-            x += w + 6
+            x += w
         muted = st.sound_note == "Muted"
         controls = (
             ("play" if st.paused else "pause", "pause", C_GOOD if st.paused else None),
             ("muted" if muted else "sound", "mute", C_CHECK if muted else None),
             ("dash", "hide", None),
         )
+        pill0 = 1004 - len(controls) * 32 - 6
+        self.box(canvas, pill0, 20, 1004, 54, 17, C_TILE)
         for i, (kind, action, color) in enumerate(controls):
-            cx0 = 1004 - (len(controls) - i) * 34 - (len(controls) - 1 - i) * 6
-            self.icon_button(canvas, cx0, 20, cx0 + 34, 54, kind, action, color)
-        right = 866.0
+            cx0 = pill0 + 3 + i * 32
+            if i:
+                cv2.line(canvas, (self.X(cx0), self.Y(29)), (self.X(cx0), self.Y(45)), C_LINE, self.L(1), cv2.LINE_AA)
+            self.icon_button(canvas, cx0 + 1, 22, cx0 + 31, 52, kind, action, color)
+        right = pill0 - 34.0
         dot = C_GOOD if st.camera_ok and not st.paused else C_NEUTRAL
-        cam = f"{st.camera_name} {DOT} {'live' if st.camera_ok and not st.paused else 'off'}"
+        live = st.camera_ok and not st.paused
+        cam = camera_label(st.camera_name) if live else f"{camera_label(st.camera_name)} {DOT} off"
         tw = self.text_w(cam, 12, 2) / self.s
         choosable = st.camera_choices > 1
         if not choosable:
@@ -2902,12 +2919,14 @@ def native_icon(ink, dot) -> np.ndarray:
         return int(x * k), int(y * k)
 
     img = np.zeros((n, n, 4), np.uint8)
-    cv2.line(img, p(15, 2), p(15, 11), ink, int(2.4 * k), cv2.LINE_AA)
-    diamond = np.array([p(15, 11), p(7, 21), p(15, 33), p(23, 21)])
-    cv2.polylines(img, [diamond], True, ink, int(2.4 * k), cv2.LINE_AA)
-    if dot is not None:
-        cv2.circle(img, p(28, 28), int(7.6 * k), (0, 0, 0, 0), -1, cv2.LINE_AA)
-        cv2.circle(img, p(28, 28), int(5.4 * k), (int(dot[0]), int(dot[1]), int(dot[2]), 255), -1, cv2.LINE_AA)
+    cv2.line(img, p(18, 1), p(18, 10), ink, int(2.4 * k), cv2.LINE_AA)
+    diamond = np.array([p(18, 10), p(8, 22), p(18, 34), p(28, 22)])
+    if dot is None:
+        cv2.polylines(img, [diamond], True, ink, int(2.6 * k), cv2.LINE_AA)
+    else:
+        fill = (int(dot[0]), int(dot[1]), int(dot[2]), 255)
+        cv2.fillPoly(img, [diamond], fill, cv2.LINE_AA)
+        cv2.polylines(img, [diamond], True, fill, int(1.2 * k), cv2.LINE_AA)
     return cv2.resize(img, (NATIVE_ICON_PX, NATIVE_ICON_PX), interpolation=cv2.INTER_AREA)
 
 

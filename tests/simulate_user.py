@@ -643,8 +643,8 @@ def build_scenario() -> None:
     def native_icon_check():
         light = P.native_icon(P.NATIVE_INK["light"], P.C_GOOD)
         dark = P.native_icon(P.NATIVE_INK["dark"], None)
-        dot = light[28, 28]
-        check(dot[3] > 200 and abs(int(dot[1]) - P.C_GOOD[1]) < 20 and dark[28, 28][3] == 0 and light[18, 15][0] < 60, "native icon: dark outline on light bar, colored dot in the corner, no dot when paused")
+        bob = light[22, 18]
+        check(bob[3] > 200 and abs(int(bob[1]) - P.C_GOOD[1]) < 20 and dark[22, 18][3] == 0 and dark[10, 18][3] > 0 and light[4, 18][0] < 60, "native icon: bob filled by status color, white outline when paused")
 
     at(t + 45.5, native_icon_check)
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
