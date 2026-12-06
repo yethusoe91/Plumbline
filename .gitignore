@@ -10,3 +10,4 @@ history.json
 .state.json
 .commands.jsonl
 menubar_icons/
+.menubar.json

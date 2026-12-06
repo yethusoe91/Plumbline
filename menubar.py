@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import rumps
-from AppKit import NSApplication
+from AppKit import NSApplication, NSAttributedString, NSFont, NSFontAttributeName, NSBaselineOffsetAttributeName
 
 ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / ".state.json"
@@ -26,6 +26,8 @@ ICON_FOR = {
 }
 ACCESSORY_POLICY = 1
 ICON_POINTS = 15
+TITLE_POINTS = 11
+PREFS_PATH = ROOT / ".menubar.json"
 
 
 def fmt(seconds: float) -> str:
@@ -56,6 +58,10 @@ class PlumblineMenu(rumps.App):
         self.parent_pid = parent_pid
         self.state: dict = {}
         self.sized = False
+        self.shown_title: str | None = None
+        self.show_pct = self.load_prefs().get("show_pct", True)
+        self.pct_item = rumps.MenuItem("Show % in menu bar", callback=self.toggle_pct)
+        self.pct_item.state = int(self.show_pct)
         self.camera_signature: tuple = ()
         self.status_item = rumps.MenuItem("Starting...")
         self.detail_item = rumps.MenuItem("")
@@ -104,6 +110,7 @@ class PlumblineMenu(rumps.App):
             self.gopro_item,
             None,
             self.login_item,
+            self.pct_item,
             self.weekly_item,
             self.settings_item,
             self.quit_item,
@@ -118,6 +125,37 @@ class PlumblineMenu(rumps.App):
                 self._nsapp.setStatusBarIcon()
             except AttributeError:
                 pass
+
+    @staticmethod
+    def load_prefs() -> dict:
+        try:
+            return json.loads(PREFS_PATH.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def toggle_pct(self, _) -> None:
+        self.show_pct = not self.show_pct
+        self.pct_item.state = int(self.show_pct)
+        PREFS_PATH.write_text(json.dumps({"show_pct": self.show_pct}))
+        self.shown_title = None
+
+    def set_title(self, text: str) -> None:
+        if text == self.shown_title:
+            return
+        try:
+            button = self._nsapp.nsstatusitem.button()
+        except AttributeError:
+            return
+        self.shown_title = text
+        button.setImagePosition_(2)
+        if not text:
+            button.setTitle_("")
+            return
+        attrs = {
+            NSFontAttributeName: NSFont.monospacedDigitSystemFontOfSize_weight_(TITLE_POINTS, 0.23),
+            NSBaselineOffsetAttributeName: 0.5,
+        }
+        button.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(" " + text, attrs))
 
     def quit(self, _) -> None:
         send("quit")
@@ -135,7 +173,7 @@ class PlumblineMenu(rumps.App):
             return
         if time.time() - state.get("ts", 0) > 15:
             self.set_icon(ICONS / "waiting.png")
-            self.title = ""
+            self.set_title("")
             self.status_item.title = "Plumbline not responding"
             return
         self.state = state
@@ -146,13 +184,13 @@ class PlumblineMenu(rumps.App):
             self.set_icon(icon)
         pct = state.get("today_pct")
         if status == "slouch" and state.get("slouch_s", 0) > 0:
-            self.title = " " + fmt(state["slouch_s"])
+            self.set_title(fmt(state["slouch_s"]))
         elif status == "paused":
-            self.title = " II"
+            self.set_title("")
         elif status in ("waiting", "nocam"):
-            self.title = " -"
+            self.set_title("")
         else:
-            self.title = "" if pct is None else f" {pct:.0f}%"
+            self.set_title("" if pct is None or not self.show_pct else f"{pct:.0f}%")
 
         self.status_item.title = state.get("label", "")
         detail = state.get("tip") or ""
