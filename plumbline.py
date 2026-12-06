@@ -1863,6 +1863,19 @@ class Hud:
         for a in range(0, 360, 30):
             cv2.ellipse(img, center, (r, r), 0, a, a + 15, color, thick, cv2.LINE_AA)
 
+    def anchored_ghost(self, lm, st: HudState, min_vis: float) -> dict:
+        g = dict(st.ghost or {})
+        if not all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "ear_y")):
+            return g
+        hidden = st.level is None and st.framing == "shoulders"
+        if hidden or lm is None or not all(visibility(lm, i) >= min_vis and in_frame(lm, i) for i in (L_SHOULDER, R_SHOULDER)):
+            return g
+        mx = (lm[L_SHOULDER].x + lm[R_SHOULDER].x) / 2
+        my = (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2
+        g["ear_y"] += my - g["shoulder_y"]
+        g["mid_x"], g["shoulder_y"] = mx, my
+        return g
+
     def figure_transform(self, shape, lm, st: HudState, min_vis: float, x0, y0, x1, y1):
         fh, fw = shape[:2]
         xs, ys = [], []
@@ -1872,7 +1885,7 @@ class Hud:
             xs.extend((cx - sw / 2, cx + sw / 2, cx - r, cx + r))
             ys.extend((cy - r * 1.3,))
 
-        g = st.ghost or {}
+        g = self.anchored_ghost(lm, st, min_vis)
         if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
             sw = g["shoulder_width"] * fw
             add(g["mid_x"] * fw, g["ear_y"] * fh, sw)
@@ -1920,7 +1933,7 @@ class Hud:
         def soft(c, k: float):
             return tuple(int(c[i] * k + fig_bg[i] * (1 - k)) for i in range(3))
 
-        g = st.ghost or {}
+        g = self.anchored_ghost(lm, st, min_vis)
         ghost_base = C_NEUTRAL if st.unsure else C_EYE
         ghost_fill, ghost_edge = soft(ghost_base, 0.16), soft(ghost_base, 0.34)
         if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
