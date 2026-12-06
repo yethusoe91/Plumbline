@@ -2509,7 +2509,7 @@ class Hud:
         if desk < 60:
             self.text(canvas, "Your sitting time shows here, colored by posture", (ix0 + ix1) / 2, (y0 + y1) / 2, 13, C_DIM, 1, align="center")
             return
-        by0, by1 = y0 + 36, y0 + 50
+        by0, by1 = y0 + 36, y0 + 46
         self.box(canvas, ix0, by0, ix1, by1, 4, C_TRACK)
         bx = ix0
         for level, part in zip((GOOD, WARN, BAD), parts):
@@ -2519,37 +2519,45 @@ class Hud:
             bx += w
         lx = ix0
         for level, part in zip((GOOD, WARN, BAD), parts):
-            cv2.circle(canvas, (self.X(lx + 4), self.Y(y0 + 70)), self.L(4), COLOR[level], -1, cv2.LINE_AA)
-            text = f"{LABEL[level]} {fmt_minutes(part)}"
-            lx += 14 + self.text(canvas, text, lx + 14, y0 + 75, 13, C_SOFT, 2) / self.s + 18
+            cv2.circle(canvas, (self.X(lx + 4), self.Y(y0 + 63)), self.L(4), COLOR[level], -1, cv2.LINE_AA)
+            text = f"{LABEL[level]} {fmt_minutes(part)}" + (f" {DOT} {100 * part / desk:.0f}%" if ix1 - ix0 > 500 else "")
+            lx += 14 + self.text(canvas, text, lx + 14, y0 + 68, 12, C_SOFT, 2) / self.s + 16
         ticks = st.ticks or []
         now = dt.datetime.now()
         last = (now.hour * 60 + now.minute) // TICK_MIN
         used = [i for i, t in enumerate(ticks[: last + 1]) if sum(t) >= 30]
         first = max(0, min(used[0] if used else last, last - RIBBON_MIN_TICKS + 1))
         span = last - first + 1
-        ry0, ry1 = y0 + 104, y1 - 92
+        ry0, ry1 = y0 + 100, y1 - 66
         tw = (ix1 - ix0) / span
-        self.box(canvas, ix0, ry0, ix1, ry1, 6, C_TRACK)
+        gap = 2 if tw >= 8 else 1 if tw >= 4 else 0
         gap_start = None
         for k in range(span + 1):
             t = ticks[first + k] if k < span and first + k < len(ticks) else None
             on = t is not None and sum(t) >= 30
+            tx0 = ix0 + k * tw
             if on:
-                tx0 = ix0 + k * tw
-                self.box(canvas, tx0, ry0, tx0 + tw + 0.5, ry1, 0, COLOR[int(np.argmax(t))])
+                total = sum(t)
+                yb = ry1
+                for level in (GOOD, WARN, BAD):
+                    h = (ry1 - ry0) * t[level] / total
+                    if h >= 1:
+                        self.box(canvas, tx0, yb - h, tx0 + tw - gap, yb, 0, COLOR[level])
+                        yb -= h
+            elif k < span:
+                self.box(canvas, tx0, ry1 - 3, tx0 + tw - gap, ry1, 0, C_LINE)
             if not on and k < span and any(sum(ticks[i]) >= 30 for i in range(first, first + k)):
                 gap_start = k if gap_start is None else gap_start
             elif gap_start is not None:
                 if on and k - gap_start >= 2:
-                    self.text(canvas, "break", ix0 + (gap_start + k) / 2 * tw, ry1 + 16, 10, C_DIM, 1, align="center")
+                    self.text(canvas, "break", ix0 + (gap_start + k) / 2 * tw, ry1 - 12, 10, C_DIM, 1, align="center")
                 gap_start = None
         labels = 4 if ix1 - ix0 > 400 else 2
         for n in range(labels):
             k = int(span * n / labels)
             minute = (first + k) * TICK_MIN
-            self.text(canvas, f"{minute // 60:02d}:{minute % 60:02d}", ix0 + k * tw, ry1 + 38, 10, C_DIM, 1)
-        self.text(canvas, "now", ix1, ry1 + 38, 10, C_TEXT, 1, align="right")
+            self.text(canvas, f"{minute // 60:02d}:{minute % 60:02d}", ix0 + k * tw, ry1 + 18, 10, C_DIM, 1)
+        self.text(canvas, "now", ix1, ry1 + 18, 10, C_TEXT, 1, align="right")
         halves = []
         per = 30 // TICK_MIN
         for h0 in range(first - first % per, last + 1, per):
