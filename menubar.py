@@ -29,6 +29,7 @@ ACCESSORY_POLICY = 1
 ICON_POINTS = 15
 SLOUCH_STEPS = 6
 TITLE_POINTS = 11
+FIGURE_POINTS = (172, 112)
 STATUS_RGB = {
     "good": (0x3D, 0xDC, 0x97),
     "check": (0xFF, 0xB5, 0x47),
@@ -80,6 +81,8 @@ class PlumblineMenu(rumps.App):
         self.state: dict = {}
         self.sized = False
         self.shown_title: str | None = None
+        self.figure_item = rumps.MenuItem("")
+        self.figure_shown: str | None = None
         self.status_item = rumps.MenuItem("Starting\u2026")
         self.detail_item = rumps.MenuItem("")
         self.today_item = rumps.MenuItem("")
@@ -94,9 +97,11 @@ class PlumblineMenu(rumps.App):
         self.sit_item = rumps.MenuItem("How to sit\u2026", callback=lambda _: send("how_to_sit"))
         self.settings_item = rumps.MenuItem("Settings\u2026", callback=lambda _: send("settings"), key=",")
         self.quit_item = rumps.MenuItem("Quit Plumbline", callback=self.quit, key="q")
-        for item in (self.status_item, self.detail_item, self.today_item, self.sitting_item):
+        for item in (self.figure_item, self.status_item, self.detail_item, self.today_item, self.sitting_item):
             item.set_callback(None)
+        hide(self.figure_item, True)
         self.menu = [
+            self.figure_item,
             self.status_item,
             self.detail_item,
             self.today_item,
@@ -165,7 +170,10 @@ class PlumblineMenu(rumps.App):
         self.state = state
         status = state.get("status", "waiting")
         icon = ICONS / f"{ICON_FOR.get(status, 'waiting')}.png"
-        if status == "slouch":
+        live = state.get("live_icon")
+        if live and Path(live).exists():
+            icon = Path(live)
+        elif status == "slouch":
             limit = max(1.0, float(state.get("slouch_alert_s", 10)))
             step = min(SLOUCH_STEPS, int(SLOUCH_STEPS * state.get("slouch_s", 0) / limit) + 1)
             candidate = ICONS / f"slouch_{step}.png"
@@ -182,6 +190,14 @@ class PlumblineMenu(rumps.App):
         else:
             self.set_title("" if pct is None or not state.get("show_pct") else f"{pct:.0f}%")
 
+        figure = state.get("figure_img")
+        if figure and Path(figure).exists():
+            if figure != self.figure_shown:
+                self.figure_item.set_icon(figure, dimensions=FIGURE_POINTS, template=False)
+                self.figure_shown = figure
+            hide(self.figure_item, False)
+        else:
+            hide(self.figure_item, True)
         rich(self.status_item, state.get("label", ""), 15, 0.5, STATUS_RGB.get(status))
         detail = state.get("tip") or ""
         if status in ("good", "check") and state.get("streak_s", 0) >= 60:

@@ -571,6 +571,26 @@ def build_scenario() -> None:
     capture("18c_figure_again", t + 44.9)
     at(t + 36.6, lambda: check(SIM.app.hud.tile_mode == "photo", "V peeks at the real camera"))
     at(t + 45.0, lambda: check(SIM.app.hud.tile_mode == "figure", "photo peek ends by itself after 8 s"))
+    at(t + 45.3, lambda: check(state().get("figure_img") and Path(state()["figure_img"]).exists(), "menu gets a picture of the figure"))
+    at(t + 45.4, lambda: check(state().get("live_icon") and Path(state()["live_icon"]).exists(), "menu bar gets the live plumb-line icon"))
+
+    def swing_check():
+        def bob_x(img):
+            a = img[:, :, 3].astype(float)
+            return (a * np.arange(a.shape[1])[None, :]).sum() / a.sum()
+        straight = P.plumb_icon(P.C_GOOD, 0, 0)
+        right = P.plumb_icon(P.C_BAD, 20, 0)
+        lifted = P.plumb_icon(P.C_BAD, 0, 1)
+        rows = lambda img: np.nonzero(img[:, :, 3].max(axis=1))[0].max()
+        check(abs(bob_x(straight) - 17.5) < 1 and bob_x(right) > bob_x(straight) + 3 and rows(lifted) < rows(straight), "plumb icon hangs straight when good, swings and lifts when off")
+        m = P.Metrics(neck_ratio=0.4, shoulder_tilt=6.0, head_roll=0.0)
+        swing, drop = P.posture_swing(m, {"neck_ratio": 0.5, "shoulder_tilt": 0.0, "head_roll": 0.0}, False)
+        check(swing > 10 and 0.6 < drop < 0.7, "swing follows shoulder tilt, lift follows neck drop")
+
+    at(t + 45.5, swing_check)
+    at(t + 45.6, lambda: SIM.app.apply_setting("menubar.live_icon"))
+    at(t + 47.0, lambda: check(SIM.app.config["menubar"]["live_icon"] is False and state().get("live_icon") is None, "Live icon switch off brings back the plain icon"))
+    at(t + 47.2, lambda: SIM.app.apply_setting("menubar.live_icon"))
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
     at(t + 38.0, lambda: check(state()["status"] == "recalibrate" and SIM.app.build_hud_state(P.time.monotonic(), True).level is None, "new camera: shows Recalibrate, no posture verdict"))
@@ -642,10 +662,13 @@ def menubar_checks(states: dict) -> None:
 
     if "02_good" in states:
         feed(states["02_good"])
-        SIM.check(menu.icon.endswith("good.png"), "menu-bar icon is the green bob when Good")
+        SIM.check(".menubar_live_" in menu.icon, "menu-bar icon is the live plumb line when Good")
+        feed(dict(states["02_good"], live_icon=None))
+        SIM.check(menu.icon.endswith("good.png"), "menu-bar icon falls back to the green bob without a live icon")
         SIM.check(menu.pause30_item._menuitem.isHidden() is False and menu.resume_item._menuitem.isHidden(), "menu shows Pause, hides Resume while running")
     if "04_slouch_panel" in states:
         feed(states["04_slouch_panel"])
+        feed(dict(states["04_slouch_panel"], live_icon=None))
         SIM.check("slouch_" in menu.icon, f"menu-bar icon fills as a gauge while slouching ({Path(menu.icon).name})")
         SIM.check(menu.status_item._menuitem.attributedTitle().string() == "Slouch", "menu header says Slouch")
     if "12_paused" in states:

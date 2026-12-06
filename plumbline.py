@@ -125,7 +125,7 @@ DEFAULT_CONFIG = {
         "restore_on_exit": True,
         "apply_on_connect": {"159": 1, "158": 0, "86": 0, "87": 0},
     },
-    "menubar": {"show_pct": False},
+    "menubar": {"show_pct": False, "live_icon": True},
 }
 
 GOPRO_FRONT_LCD_SETTING = 154
@@ -1432,6 +1432,8 @@ class Hud:
         self.mirror = mirror
         self.fit = fit
         self.tile_mode = ""
+        self.last_figure: Optional[np.ndarray] = None
+        self.last_figure_at = 0.0
         self.s = min(width / self.W, height / self.H)
         self.ox = (width - self.W * self.s) / 2
         self.oy = (height - self.H * self.s) / 2
@@ -2313,6 +2315,8 @@ class Hud:
                 self.place_figure(canvas, frame.shape)
                 to_canvas = self.figure_transform(frame.shape, landmarks, st, min_vis, x0, y0, x1, y1)
                 self.draw_figure(canvas, landmarks, to_canvas, st, min_vis, x0, y0, x1, y1)
+                self.last_figure = canvas[self.Y(y0):self.Y(y1 - 50), self.X(x0):self.X(x1)].copy()
+                self.last_figure_at = time.monotonic()
                 return
             if mode in ("live", "slouch", "eye") and frame is not None:
                 self.tile_mode = "photo"
@@ -2769,6 +2773,47 @@ class CommandInbox:
         return commands
 
 
+LIVE_ICON_PX = 36
+MAX_SWING = 22.0
+
+
+def plumb_icon(color_bgr, swing_deg: float, drop: float) -> np.ndarray:
+    k = 4
+    n = LIVE_ICON_PX * k
+    img = np.zeros((n, n, 4), np.uint8)
+    pivot = np.array([n / 2, 1.5 * k])
+    length = (12 - 5 * max(0.0, min(1.0, drop))) * k
+    a = math.radians(max(-MAX_SWING, min(MAX_SWING, swing_deg)))
+    axis = np.array([math.sin(a), math.cos(a)])
+    side = np.array([axis[1], -axis[0]])
+    end = pivot + axis * length
+    string = (0xE1, 0xDA, 0xD5, 255)
+    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), string, int(2.6 * k), cv2.LINE_AA)
+    half, tall = 10 * k, 11 * k
+    top = end
+    mid = end + axis * tall
+    bottom = end + axis * tall * 2
+    diamond = np.array([top, mid + side * half, bottom, mid - side * half], np.int32)
+    cv2.fillPoly(img, [diamond], (int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2]), 255), cv2.LINE_AA)
+    return cv2.resize(img, (LIVE_ICON_PX, LIVE_ICON_PX), interpolation=cv2.INTER_AREA)
+
+
+def posture_swing(metrics, baseline: Optional[dict], mirror: bool) -> tuple[float, float]:
+    if metrics is None or not baseline:
+        return 0.0, 0.0
+    swing = 0.0
+    for key, gain in (("shoulder_tilt", 2.5), ("head_roll", 1.2)):
+        now, base = getattr(metrics, key, None), baseline.get(key)
+        if now is not None and base is not None and abs((now - base) * gain) > abs(swing):
+            swing = (now - base) * gain
+    swing = -swing if mirror else swing
+    drop = 0.0
+    neck, base_neck = metrics.neck_ratio, baseline.get("neck_ratio")
+    if neck is not None and base_neck:
+        drop = max(0.0, min(1.0, (base_neck - neck) / base_neck / 0.3))
+    return swing, drop
+
+
 def write_state(state: dict) -> None:
     try:
         tmp = STATE_PATH.with_suffix(".tmp")
@@ -2840,6 +2885,7 @@ class App:
         self.last_metrics_at = 0.0
         self.peek_until = 0.0
         self.metrics_log = MetricsLog(metrics_log)
+        self._live_flip = 0
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2995,6 +3041,7 @@ class App:
             {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts" if self.using_gopro() else "GoPro screen (GoPro not in use)", "value": self.gopro.enabled, "action": "set:gopro"},
             {"col": 1, "kind": "toggle", "label": "Start at login", "value": login_enabled(), "action": "set:login"},
             {"col": 1, "kind": "toggle", "label": "Show % in menu bar", "value": cfg["menubar"]["show_pct"], "action": "set:menubar.show_pct"},
+            {"col": 1, "kind": "toggle", "label": "Live icon in menu bar", "value": cfg["menubar"].get("live_icon", True), "action": "set:menubar.live_icon"},
             {"col": 1, "kind": "toggle", "label": "Weekly summary", "value": alerts["weekly_summary"], "action": "set:alerts.weekly_summary"},
             {"col": 1, "kind": "action", "label": "Quit Plumbline", "action": "quit"},
         ]
@@ -3021,7 +3068,7 @@ class App:
             self.gopro.toggle()
         elif key == "login":
             set_login(not login_enabled())
-        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary"):
+        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "menubar.live_icon", "alerts.weekly_summary"):
             set_path(cfg, key, not get_path(cfg, key))
         elif key == "sound_style" and op.startswith("=") and op[1:] in SOUND_STYLES:
             cfg["alerts"]["sound"] = op[1:]
@@ -3511,8 +3558,11 @@ class App:
         if status in ("good", "check", "slouch") and self.baseline is None:
             tip = "Not calibrated - choose Calibrate now"
         cam = self.config["camera"]
+        live_icon, figure_img = self.live_images(status, now)
         write_state({
             "ts": time.time(),
+            "live_icon": live_icon,
+            "figure_img": figure_img,
             "pid": os.getpid(),
             "status": status,
             "label": labels[status],
@@ -3539,6 +3589,26 @@ class App:
             "week_summary": self.history.week_summary(),
             "show_pct": bool(self.config["menubar"]["show_pct"]),
         })
+
+    def live_images(self, status: str, now: float) -> tuple[Optional[str], Optional[str]]:
+        if status not in ("good", "check", "slouch") or self.unreliable():
+            return None, None
+        self._live_flip ^= 1
+        tag = "ab"[self._live_flip]
+        icon_path = None
+        if self.config["menubar"].get("live_icon", True):
+            swing, drop = posture_swing(self.smoother.state, self.baseline, bool(self.config["camera"]["mirror"]))
+            icon = plumb_icon(COLOR[self.level], swing, drop)
+            target = STATE_PATH.parent / f".menubar_live_{tag}.png"
+            if cv2.imwrite(str(target), icon):
+                icon_path = str(target)
+        figure_path = None
+        shot = self.hud.last_figure
+        if shot is not None and now - self.hud.last_figure_at < 3.0:
+            target = STATE_PATH.parent / f".menubar_figure_{tag}.png"
+            if cv2.imwrite(str(target), shot):
+                figure_path = str(target)
+        return icon_path, figure_path
 
     def wait_for_camera(self) -> Optional[int]:
         cam = self.config["camera"]
