@@ -617,7 +617,7 @@ class PoseDetector:
         self._last_ts = ts
         if not result.pose_landmarks:
             return None
-        nearest = max(result.pose_landmarks, key=lambda lm: abs(lm[L_SHOULDER].x - lm[R_SHOULDER].x))
+        nearest = max(result.pose_landmarks, key=pose_score)
         return nearest, rgb.shape[1], rgb.shape[0]
 
     def close(self) -> None:
@@ -651,6 +651,34 @@ def line_angle(a: np.ndarray, b: np.ndarray) -> float:
     return math.degrees(math.atan2(a[1] - b[1], abs(a[0] - b[0]) + 1e-6))
 
 
+KEY_POINTS = (NOSE, L_EAR, R_EAR, L_SHOULDER, R_SHOULDER)
+FRAME_MARGIN = 0.02
+
+
+def in_frame(lm, i: int) -> bool:
+    p = lm[i]
+    return -FRAME_MARGIN <= p.x <= 1 + FRAME_MARGIN and -FRAME_MARGIN <= p.y <= 1 - FRAME_MARGIN
+
+
+def pose_score(lm) -> float:
+    return sum(visibility(lm, i) for i in KEY_POINTS if in_frame(lm, i))
+
+
+def framing_problem(lm, view: str, min_vis: float) -> Optional[str]:
+    if lm is None or view == "side":
+        return None
+    ears = [i for i in (L_EAR, R_EAR) if visibility(lm, i) >= min_vis and in_frame(lm, i)]
+    if not ears:
+        return None
+    shoulders_ok = all(visibility(lm, i) >= min_vis and in_frame(lm, i) for i in (L_SHOULDER, R_SHOULDER))
+    if not shoulders_ok:
+        return "shoulders"
+    ear_y = sum(lm[i].y for i in ears) / len(ears)
+    if (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 <= ear_y:
+        return "shoulders"
+    return None
+
+
 def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[Metrics]:
     if view == "side":
         sides = [(L_EAR, L_SHOULDER), (R_EAR, R_SHOULDER)]
@@ -661,6 +689,8 @@ def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[M
         angle = math.degrees(math.atan2(abs(ear[0] - sh[0]), max(sh[1] - ear[1], 1e-6)))
         return Metrics(side_angle=angle, ear_y=ear[1] / h, shoulder_y=sh[1] / h, mid_x=sh[0] / w)
 
+    if framing_problem(lm, view, min_vis) is not None:
+        return None
     if visibility(lm, L_SHOULDER) < min_vis or visibility(lm, R_SHOULDER) < min_vis:
         return None
     ls, rs = point(lm, L_SHOULDER, w, h), point(lm, R_SHOULDER, w, h)
@@ -1349,6 +1379,7 @@ class HudState:
     moved: bool = False
     moved_text: str = ""
     camera_menu: list = field(default_factory=list)
+    framing: Optional[str] = None
     calibrated_at: Optional[str] = None
     on_call: bool = False
 
@@ -1738,7 +1769,7 @@ class Hud:
         return to_canvas
 
     def draw_pose(self, canvas, lm, to_canvas, color, min_vis: float, st: HudState) -> None:
-        pts = {i: to_canvas(lm[i].x, lm[i].y) for i in (L_EAR, R_EAR, L_SHOULDER, R_SHOULDER) if visibility(lm, i) >= min_vis}
+        pts = {i: to_canvas(lm[i].x, lm[i].y) for i in (L_EAR, R_EAR, L_SHOULDER, R_SHOULDER) if visibility(lm, i) >= min_vis and in_frame(lm, i)}
         thick = self.L(2.5)
         if L_SHOULDER in pts and R_SHOULDER in pts:
             mx = (pts[L_SHOULDER][0] + pts[R_SHOULDER][0]) // 2
@@ -1949,6 +1980,9 @@ class Hud:
         elif not st.calibrated:
             badge, label, color = None, "Set up", C_NEUTRAL
             tip = "Sit upright, then press Calibrate"
+        elif st.level is None and st.framing == "shoulders":
+            badge, label, color = None, "Can't see you", C_CHECK
+            tip = "Shoulders out of view. Sit back or tilt the screen down."
         elif st.level is None:
             tip = "Sit in front of the camera"
         elif mode == "slouch":
@@ -2568,6 +2602,7 @@ class App:
         self.demo_until: Optional[float] = None
         self.mover = MoveDetector()
         self.camera_menu_open = False
+        self.framing: Optional[str] = None
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -3201,6 +3236,8 @@ class App:
             "slouch": "Slouch",
         }
         tip = self.current_tip() if status in ("good", "check", "slouch") else ""
+        if status == "noperson" and self.framing == "shoulders":
+            labels["noperson"], tip = "Can't see you", "Shoulders out of view. Sit back or tilt the screen down."
         if status == "nocam" and self.alerter.calls.mic_in_use():
             labels["nocam"], tip = "On a call", "Camera busy. Continues after the call."
         if status in ("good", "check", "slouch") and self.baseline is None:
@@ -3316,6 +3353,7 @@ class App:
             moved=self.recalibrate_hint() is not None,
             moved_text=self.recalibrate_hint() or "",
             camera_menu=self.camera_menu_rows() if self.camera_menu_open else [],
+            framing=self.framing if self.level is None else None,
             calibrated_at=baseline.get("calibrated_at"),
             on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )
@@ -3379,8 +3417,10 @@ class App:
                     detection = self.pose.detect(frame)
                     raw_metrics = None
                     landmarks = None
+                    self.framing = None
                     if detection is not None:
                         landmarks, iw, ih = detection
+                        self.framing = framing_problem(landmarks, self.view, self.min_vis)
                         raw_metrics = compute_metrics(landmarks, iw, ih, self.view, self.min_vis)
                     if self.calib_until is not None and raw_metrics is not None:
                         self.calib_samples.append(raw_metrics)

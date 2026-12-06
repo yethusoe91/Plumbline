@@ -83,6 +83,15 @@ def make_pose(neck: float = 0.0, lean: float = 0.0, tilt: float = 0.0, roll: flo
     return lm
 
 
+def too_close_pose():
+    lm = make_pose()
+    for i in (P.L_SHOULDER, P.R_SHOULDER):
+        lm[i] = LM(lm[i].x, 1.03)
+    for i in (P.L_EAR, P.R_EAR, P.NOSE):
+        lm[i] = LM(lm[i].x, lm[i].y + 0.2)
+    return lm
+
+
 POSES = {
     "upright": make_pose(),
     "neck": make_pose(neck=0.3),
@@ -90,6 +99,7 @@ POSES = {
     "lean": make_pose(lean=0.15),
     "roll": make_pose(roll=12),
     "phone": make_pose(neck=0.12, look=0.22),
+    "too_close": too_close_pose(),
     "away": None,
 }
 
@@ -402,6 +412,12 @@ def build_scenario() -> None:
     at(228.5, lambda: check(SIM.chimes("slouch", 220, 228.5) == 1, "phone chime comes after half the delay (5 s of 10)"))
     at(229.0, pose("upright"))
     at(232.0, lambda: check(SIM.app.history.top_issue(1) is not None, "issues still tracked after phone use"))
+    at(234.0, pose("too_close"))
+    at(240.0, lambda: check(level_now() is None and SIM.app.framing == "shoulders", "shoulders below the image: 'Can't see you', not Slouch"))
+    at(240.2, lambda: check(state()["label"] == "Can't see you", "menu bar says Can't see you"))
+    capture("09c_too_close", 240.5)
+    at(252.0, lambda: check(SIM.chimes("slouch", 234, 252) == 0, "no chime while shoulders are out of view"))
+    at(252.5, pose("upright"))
     capture("10_eye_break", 1212.0)
     at(1240.0, eye_check)
 
