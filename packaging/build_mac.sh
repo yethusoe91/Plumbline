@@ -25,6 +25,11 @@ STAGE="build/dmg"
 mkdir -p "$STAGE"
 cp -R dist/Plumbline.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname Plumbline -srcfolder "$STAGE" -ov -format ULMO "dist/Plumbline-$VERSION-mac-$(uname -m).dmg"
+DMG="dist/Plumbline-$VERSION-mac-$(uname -m).dmg"
+for try in 1 2 3; do
+  hdiutil create -quiet -volname Plumbline -srcfolder "$STAGE" -ov -format ULMO "$DMG" && break
+  [[ $try == 3 ]] && exit 1
+  sleep 5
+done
 ls -lh dist/*.dmg
 du -sh dist/Plumbline.app

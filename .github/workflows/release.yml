@@ -11,6 +11,7 @@ permissions:
 jobs:
   deb:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,6 +46,7 @@ jobs:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.runner == 'macos-15-intel' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
