@@ -476,6 +476,17 @@ def build_scenario() -> None:
     at(291.0, pose("edge"))
     at(294.0, lambda: check(SIM.app.edge and SIM.app.build_hud_state(P.time.monotonic(), True).edge, "shoulders near the bottom edge: edge hint shown"))
     capture("09d_edge_hint", 294.5)
+    edge_base: dict = {}
+    at(291.4, lambda: edge_base.update(ref=SIM.app.baseline))
+    at(291.5, key("c"))
+    at(295.5, lambda: check(SIM.app.baseline is edge_base["ref"] and "Tilt the screen back" in (SIM.app.toast or ""), "calibrating with shoulders at the bottom edge is refused with a tip"))
+
+    def calib_spread_check():
+        still = [P.Metrics(shoulder_y=0.70, ear_y=0.40) for _ in range(10)]
+        moving = [P.Metrics(shoulder_y=0.70 + (0.08 if i % 2 else 0), ear_y=0.40) for i in range(10)]
+        check(P.calibration_problem(still, {"shoulder_y": 0.70}, "front") is None and "moved" in (P.calibration_problem(moving, {"shoulder_y": 0.74}, "front") or ""), "calibration refuses when you move during the 3 s")
+
+    at(295.6, calib_spread_check)
     at(296.0, pose("upright"))
     at(298.0, lambda: check(not SIM.app.edge, "edge hint gone when sitting back"))
     at(300.0, pose("away"))
@@ -553,8 +564,9 @@ def build_scenario() -> None:
     at(t + 13, lambda: check(SIM.app.alerter.muted, "clicking the Mute button mutes"))
     at(t + 15, click_action("mute"))
     at(t + 16, lambda: check(not SIM.app.alerter.muted, "clicking Unmute unmutes"))
-    at(t + 18, click_action("calibrate"))
-    at(t + 19, lambda: check(SIM.app.calib_until is not None, "clicking Calibrate starts calibration"))
+    at(t + 17.5, lambda: check(SIM.app.hud.button_center("calibrate") is None, "no Calibrate button while calibration is fine"))
+    at(t + 18, key("c"))
+    at(t + 19, lambda: check(SIM.app.calib_until is not None, "C starts calibration from the dashboard"))
     at(t + 24, click_action("pause"))
     at(t + 25, lambda: check(SIM.app.paused == "manual", "clicking Pause pauses"))
     at(t + 26, click_action("pause"))
@@ -608,6 +620,8 @@ def build_scenario() -> None:
     at(t + 45.5, native_icon_check)
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
+    capture("19b_recalibrate_button", t + 38.4)
+    at(t + 38.5, lambda: check(SIM.app.hud.button_center("calibrate") is not None, "new camera: blue Recalibrate button appears"))
     at(t + 38.0, lambda: check(state()["status"] == "recalibrate" and SIM.app.build_hud_state(P.time.monotonic(), True).level is None, "new camera: shows Recalibrate, no posture verdict"))
     at(t + 36.2, lambda: check(not SIM.app.using_gopro() and (not SIM.gopro or SIM.gopro[-1][1] is False), "GoPro screen alerts are off while using FaceTime"))
     at(t + 40, command({"cmd": "camera_auto"}))

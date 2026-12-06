@@ -661,6 +661,7 @@ SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
+CALIB_MAX_SPREAD = 0.03
 
 
 def in_frame(lm, i: int) -> bool:
@@ -704,6 +705,18 @@ def implausible(m, baseline: Optional[dict]) -> bool:
     if sy is None or ey is None:
         return False
     return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL
+
+
+def calibration_problem(samples: list, baseline: dict, view: str) -> Optional[str]:
+    if view == "side":
+        return None
+    if (baseline.get("shoulder_y") or 0) > EDGE_Y:
+        return "Shoulders too low. Tilt the screen back, try again"
+    for key in ("shoulder_y", "ear_y"):
+        values = [getattr(m, key) for m in samples if getattr(m, key) is not None]
+        if len(values) > 2 and float(np.std(values)) > CALIB_MAX_SPREAD:
+            return "You moved. Sit still for 3 s, try again"
+    return None
 
 
 def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[Metrics]:
@@ -1963,9 +1976,10 @@ class Hud:
         cv2.circle(canvas, (self.X(bx), self.Y(by)), self.L(6), bcol, -1, cv2.LINE_AA)
         self.text(canvas, "YOU vs GHOST", x0 + 14, y0 + 24, 10, C_NEUTRAL, 2)
         self.pill(canvas, "V  camera", x1 - 50, y0 + 20, 10, C_DIM, C_CHIP, pad=10)
+        dot = color if pts else C_NEUTRAL
         if st.toast:
-            return
-        if st.unsure:
+            caption, dot = st.toast, C_EYE
+        elif st.unsure:
             caption = "Ghost is from your old spot"
         elif not st.calibrated:
             caption = "Calibrate to set your ghost"
@@ -1976,7 +1990,7 @@ class Hud:
         else:
             caption = FIGURE_CAPTION.get(st.issue or "", st.tip)
         self.box(canvas, x0 + 12, y1 - 42, x1 - 12, y1 - 10, 10, C_TILE)
-        cv2.circle(canvas, (self.X(x0 + 30), self.Y(y1 - 26)), self.L(5), color if pts else C_NEUTRAL, -1, cv2.LINE_AA)
+        cv2.circle(canvas, (self.X(x0 + 30), self.Y(y1 - 26)), self.L(5), dot, -1, cv2.LINE_AA)
         self.text(canvas, caption, x0 + 44, y1 - 21, 13, C_TEXT, 2, max_w=x1 - x0 - 64)
 
     def place_video(self, canvas, frame):
@@ -2447,21 +2461,22 @@ class Hud:
             self.coach_card(canvas, bx0, by0, bx1, by1, issue, self.now, bg, fg, sub)
             if alpha < 0.99:
                 canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], alpha, before, 1 - alpha, 0)
-        actions = (
-            ("Calibrate", "calibrate"),
-            ("Resume" if st.paused else "Pause", "pause"),
-            ("Unmute" if st.sound_note == "Muted" else "Mute", "mute"),
-        )
+        actions = []
+        live = mode in ("live", "slouch") and st.calibrating_left is None
+        if live and not st.calibrated:
+            actions.append(("Calibrate", "calibrate", C_GOOD, C_INK))
+        elif live and (st.moved or st.unsure):
+            actions.append(("Recalibrate", "calibrate", C_EYE, C_INK))
+        actions.append(("Resume" if st.paused else "Pause", "pause", None, None))
+        actions.append(("Unmute" if st.sound_note == "Muted" else "Mute", "mute", None, None))
         gap = 8
-        bw = (1004 - 660 - gap * 2) / 3
-        for i, (label, action) in enumerate(actions):
+        bw = (1004 - 660 - gap * (len(actions) - 1)) / len(actions)
+        for i, (label, action, bg, fg) in enumerate(actions):
             bx = 660 + i * (bw + gap)
-            if action == "calibrate" and st.moved:
-                self.compact_button(canvas, bx, 530, bx + bw, 580, "Recalibrate", action, C_EYE, C_INK)
-            elif action == "calibrate" and not st.calibrated and st.calibrating_left is None and mode in ("live", "slouch"):
-                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action, C_GOOD, C_INK)
-            else:
+            if bg is None:
                 self.compact_button(canvas, bx, 530, bx + bw, 580, label, action)
+            else:
+                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action, bg, fg)
 
     def settings_view(self, canvas, st: HudState) -> None:
         cols = {0: (20.0, 504.0), 1: (520.0, 1004.0)}
@@ -3294,6 +3309,10 @@ class App:
         baseline = median_metrics(self.calib_samples)
         if len(self.calib_samples) < CALIB_MIN_SAMPLES or any(k not in baseline for k in required):
             self.show_toast("Calibration failed - stay in view", 3.5)
+            return
+        problem = calibration_problem(self.calib_samples, baseline, self.view)
+        if problem:
+            self.show_toast(problem, 6.0)
             return
         baseline["calibrated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         baseline["camera"] = self.current_camera_name()
