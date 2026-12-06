@@ -1188,6 +1188,11 @@ def main() -> None:
     if index is None:
         print("[camera] scanning...")
         cameras = probe_cameras(max_scan, cam["width"], cam["height"])
+        deadline = time.monotonic() + 30
+        while not cameras and time.monotonic() < deadline:
+            print("[camera] none yet - waiting (click Allow if macOS asks for camera access)...")
+            time.sleep(3)
+            cameras = probe_cameras(max_scan, cam["width"], cam["height"])
         for c in cameras:
             print(f"  index {c.index}: {c.width}x{c.height}{'  (black)' if c.black else ''}")
         index = pick_camera(cameras)
