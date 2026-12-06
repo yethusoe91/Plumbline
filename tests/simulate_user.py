@@ -342,6 +342,18 @@ def build_scenario() -> None:
     capture("01_not_calibrated", 0.8)
     at(1.0, key("c"))
     at(1.5, lambda: check(SIM.app.calib_until is not None, "C starts calibration"))
+
+    def metrics_log_check():
+        path = WORK / "metrics.csv"
+        log = P.MetricsLog(path)
+        log.write(10.0, P.GOOD, None, False, None, P.Metrics(neck_ratio=0.5, shoulder_y=0.6))
+        log.write(10.5, P.BAD, "neck", False, None, None)
+        log.write(11.2, P.BAD, "neck", False, None, None)
+        log.close()
+        rows = path.read_text().splitlines()
+        check(len(rows) == 3 and rows[1].split(",")[1] == "good" and "0.5000" in rows[1] and rows[2].split(",")[2] == "neck", "metrics log writes one numbers-only row per second")
+
+    at(2.0, metrics_log_check)
     at(5.0, lambda: check(SIM.app.baseline is not None and "neck_ratio" in SIM.app.baseline, "calibration saved a baseline after 3 s"))
     capture("02_good", 8.0)
     at(8.0, lambda: check(level_now() == P.GOOD, "upright posture shows Good"))

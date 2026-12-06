@@ -296,6 +296,8 @@ The alert sounds are generated locally into `sounds/` the first time each one is
 
 ## Troubleshooting
 
+- **Tuning alerts.** Run `.venv/bin/python plumbline.py --log-metrics logs/metrics.csv` to write one row per second with the level, the issue and the posture numbers (no images). Useful to see why it said Check or Slouch.
+
 - **`No working cameras found`**:
   - Make sure the GoPro Webcam app shows the camera as connected.
   - Grant camera permission to your terminal (macOS).

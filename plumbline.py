@@ -2653,6 +2653,32 @@ class MoveDetector:
         return self.moved
 
 
+class MetricsLog:
+    FIELDS = ("neck_ratio", "head_pitch", "shoulder_tilt", "head_roll", "shoulder_width", "shoulder_y", "ear_y", "mid_x")
+
+    def __init__(self, path: Optional[Path]):
+        self.fh = None
+        self.last = 0.0
+        if path is None:
+            return
+        new = not path.exists()
+        self.fh = path.open("a", buffering=1)
+        if new:
+            self.fh.write("time,level,issue,unsure,framing," + ",".join(self.FIELDS) + "\n")
+
+    def write(self, now: float, level: Optional[int], issue: Optional[str], unsure: bool, framing: Optional[str], metrics) -> None:
+        if self.fh is None or now - self.last < 1.0:
+            return
+        self.last = now
+        values = ["" if metrics is None or getattr(metrics, f) is None else f"{getattr(metrics, f):.4f}" for f in self.FIELDS]
+        label = "" if level is None else LABEL[level].lower()
+        self.fh.write(f"{time.strftime('%H:%M:%S')},{label},{issue or ''},{int(unsure)},{framing or ''}," + ",".join(values) + "\n")
+
+    def close(self) -> None:
+        if self.fh is not None:
+            self.fh.close()
+
+
 class CommandInbox:
     def __init__(self, path: Path):
         self.path = path
@@ -2734,7 +2760,7 @@ def next_morning(hour: int = 6) -> float:
 
 
 class App:
-    def __init__(self, config: dict, config_path: Path, max_scan: int):
+    def __init__(self, config: dict, config_path: Path, max_scan: int, metrics_log: Optional[Path] = None):
         self.config = config
         self.config_path = config_path
         self.max_scan = max_scan
@@ -2759,6 +2785,7 @@ class App:
         self.edge = False
         self.last_metrics_at = 0.0
         self.peek_until = 0.0
+        self.metrics_log = MetricsLog(metrics_log)
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -3634,6 +3661,7 @@ class App:
                         self.level = self.status.update(self.assessment.level, loop_start)
                         if self.calib_until is None:
                             self.mover.update(metrics, self.baseline, self.level, loop_start)
+                    self.metrics_log.write(loop_start, self.level, self.assessment.issue if self.level in (WARN, BAD) else None, self.unreliable(), self.framing, raw_metrics)
                     fps_n += 1
             if self.paused:
                 self.level, landmarks = None, None
@@ -3703,6 +3731,7 @@ class App:
         return result
 
     def shutdown(self) -> None:
+        self.metrics_log.close()
         self.gopro.close()
         self.release_camera()
         self.history.save(force=True)
@@ -3745,6 +3774,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--alert-seconds", type=float, help="seconds of continuous slouching before the chime")
     p.add_argument("--break-minutes", type=float, help="minutes of continuous sitting before the stand-up reminder")
     p.add_argument("--max-scan", type=int, help="highest camera index to probe (exclusive)")
+    p.add_argument("--log-metrics", type=Path, help="append one CSV row of posture numbers per second (no images) to this file")
     return p
 
 
@@ -3817,7 +3847,7 @@ def main() -> None:
         raise SystemExit("Plumbline is already running.")
 
     signal.signal(signal.SIGTERM, raise_keyboard_interrupt)
-    app = App(config, config_path, max_scan)
+    app = App(config, config_path, max_scan, args.log_metrics)
     app.start_menubar()
     try:
         while True:
