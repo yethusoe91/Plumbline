@@ -487,14 +487,12 @@ def resolve_camera(cam: dict, max_scan: int, names: Optional[dict[int, str]] = N
         return pick_camera(probe_cameras(max_scan, cam["width"], cam["height"]), {})
     if not cam["auto_select"] and cam["index"] in names:
         return int(cam["index"])
-    usable = {
-        i: n for i, n in names.items()
-        if not any(w in n.lower() for w in SKIP_CAMERA_WORDS)
-        and (not cam["require_external"] or not is_builtin_camera(n, cam["ignore_words"]))
-    }
-    if not usable:
+    usable = {i: n for i, n in names.items() if not any(w in n.lower() for w in SKIP_CAMERA_WORDS)}
+    external = {i: n for i, n in usable.items() if not is_builtin_camera(n, cam["ignore_words"])}
+    pool = external or (usable if cam["auto_select"] or not cam["require_external"] else {})
+    if not pool:
         return None
-    return min(usable, key=lambda i: (camera_rank(usable[i]), i))
+    return min(pool, key=lambda i: (camera_rank(pool[i]), i))
 
 
 def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[int]:
@@ -1349,6 +1347,7 @@ C_CHIP = bgr("1A1E24")
 C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
+CAMERA_PROBE_S = 15.0
 CAMERA_TIP_AFTER_S = 10.0
 FIGURE_CAPTION = {
     "neck": "Head lower than your ghost",
@@ -2966,6 +2965,9 @@ class App:
         self.window_open = False
         self.quit_requested = False
         self.switch_requested = False
+        self._probe: Optional[threading.Thread] = None
+        self._probe_names: Optional[dict[int, str]] = None
+        self._last_probe = 0.0
         self._last_state = 0.0
         self._last_weekly_check = 0.0
         self.assessment = Assessment(GOOD, "", [])
@@ -3498,7 +3500,11 @@ class App:
 
     def camera_gone(self) -> bool:
         cam = self.config["camera"]
-        self.cameras = camera_names() or self.cameras
+        current = self.current_camera_name()
+        names = camera_names()
+        self.cameras = names or self.cameras
+        if names and current:
+            return current not in names.values()
         return bool(cam["require_external"] or not cam["auto_select"]) and resolve_camera(cam, self.max_scan, self.cameras) is None
 
     def camera_menu_rows(self) -> list[tuple]:
@@ -3680,6 +3686,31 @@ class App:
             self.check_weekly(now)
             self.watch_menubar(now)
             time.sleep(0.5)
+
+    def watch_for_better_camera(self, now: float) -> None:
+        cam = self.config["camera"]
+        if not cam["auto_select"] or self.camera_index is None:
+            return
+        if self._probe_names is not None:
+            names, self._probe_names = self._probe_names, None
+            self.cameras = names or self.cameras
+            best = resolve_camera(cam, self.max_scan, self.cameras)
+            if best is not None and best != self.camera_index and not is_builtin_camera(self.cameras.get(best, ""), cam["ignore_words"]):
+                print(f"[camera] {self.cameras[best]} connected, switching", flush=True)
+                self.switch_requested = True
+            return
+        current = self.cameras.get(self.camera_index, "")
+        if not is_builtin_camera(current, cam["ignore_words"]) or now - self._last_probe < CAMERA_PROBE_S:
+            return
+        if self._probe is not None and self._probe.is_alive():
+            return
+        self._last_probe = now
+
+        def probe() -> None:
+            self._probe_names = camera_names()
+
+        self._probe = threading.Thread(target=probe, daemon=True)
+        self._probe.start()
 
     def current_tip(self) -> str:
         shown = self.shown_reason.get(self.level)
@@ -3871,6 +3902,7 @@ class App:
             self.publish_state(now, camera_ok)
             self.check_weekly(now)
             self.watch_menubar(now)
+            self.watch_for_better_camera(now)
 
             if self.toast and now > self.toast_until:
                 self.toast = None

@@ -235,7 +235,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 |-----|---------|---------|
 | `camera.index` | auto | Pinned camera index (used when `auto_select` is false) |
 | `camera.auto_select` | true | Pick the camera by name: GoPro/HERO first, then any external camera |
-| `camera.require_external` | true | Wait for an external camera; never fall back to the built-in one |
+| `camera.require_external` | true | Prefer an external camera. Auto still falls back to the built-in one when nothing else is connected, and switches to the GoPro or iPhone as soon as one appears |
 | `camera.ignore_words` | facetime, built-in | Camera names treated as built-in ("Desk View" is always skipped) |
 | `camera.poll_s` | 5 | How often to check for the camera while waiting |
 | `camera.width/height` | null (camera default) | Requested capture size |

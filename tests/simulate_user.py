@@ -637,10 +637,10 @@ def build_scenario() -> None:
     at(t + 48.2, lambda: check(not SIM.app.camera_menu_open and SIM.app.config["camera"]["auto_select"], "picking Auto in the menu closes it and keeps Auto"))
 
     at(t + 50, lambda: SIM.connected.__setitem__(0, False))
-    at(t + 70, lambda: check(state()["status"] == "waiting", "unplugging the GoPro: waits and does not use FaceTime"))
-    at(t + 71, lambda: check(SIM.grabbers[-1] == 0, "never fell back to the built-in camera"))
-    at(t + 75, lambda: SIM.connected.__setitem__(0, True))
-    at(t + 90, lambda: check(state()["status"] in ("good", "check", "slouch") and SIM.grabbers[-1] == 0, "plugging the GoPro back in resumes monitoring"))
+    at(t + 70, lambda: check(SIM.grabbers[-1] == 1 and state()["status"] != "waiting", "unplugging the GoPro: Auto falls back to the FaceTime camera"))
+    at(t + 71, lambda: check(SIM.app.camera_choices() == 1, "only FaceTime left: camera menu hidden"))
+    at(t + 72, lambda: SIM.connected.__setitem__(0, True))
+    at(t + 92, lambda: check(SIM.grabbers[-1] == 0, "plugging the GoPro back in: Auto switches to it by itself"))
 
     def hide_click():
         SIM.app.menubar_alive = lambda: True
@@ -713,7 +713,8 @@ def main() -> None:
     phone_names = {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera", 2: "Yethu's iPhone Camera"}
     SIM.check(P.resolve_camera(cam, 6, phone_names) == 2, "Auto picks the iPhone (not Desk View, not FaceTime) when no GoPro")
     SIM.check(P.resolve_camera(cam, 6, {**phone_names, 3: "HERO9 Black"}) == 3, "Auto still prefers the GoPro over the iPhone")
-    SIM.check(P.resolve_camera(cam, 6, {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera"}) is None, "Desk View alone is never used")
+    SIM.check(P.resolve_camera(cam, 6, {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera"}) == 0, "Desk View is never used; Auto falls back to FaceTime")
+    SIM.check(P.resolve_camera(cam, 6, {1: "Yethu's iPhone Desk View Camera"}) is None, "Desk View alone is never used")
     SIM.check(P.camera_label("Yethu's iPhone Camera") == "iPhone" and P.camera_label("HERO9 Black") == "HERO9", "camera buttons say iPhone / HERO9")
     old = WORK / "old_config.json"
     old.write_text(json.dumps({"camera": {"ignore_words": ["facetime", "built-in", "desk view", "iphone"]}}))
