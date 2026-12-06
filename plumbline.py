@@ -165,6 +165,11 @@ def save_config(path: Path, config: dict) -> None:
     tmp.replace(path)
 
 
+def fmt_minutes(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    return f"{minutes // 60} h {minutes % 60:02d} m" if minutes >= 60 else f"{minutes} m"
+
+
 def fmt_duration(seconds: float) -> str:
     seconds = int(max(0, seconds))
     hours, rem = divmod(seconds, 3600)
@@ -666,8 +671,9 @@ SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
 GUESS_WIDTH = 0.85
 TURNED_WIDTH = 0.6
-STRIP_MIN_SLOTS = 12
 STILL_MOVE = 0.04
+TICK_MIN = 5
+RIBBON_MIN_TICKS = 24
 BENT_ISSUES = ("neck", "phone", "forward_head")
 FADE_DAYS = 3
 FADE_PCT = 80.0
@@ -968,7 +974,7 @@ class History:
         day = self.days.setdefault(dt.date.today().isoformat(), {})
         for key in self.FIELDS:
             day.setdefault(key, 0)
-        for key in ("slots", "issues", "bad_hours"):
+        for key in ("slots", "issues", "bad_hours", "ticks"):
             day.setdefault(key, {})
         return day
 
@@ -980,6 +986,8 @@ class History:
         day[self.LEVEL_KEYS[level]] += seconds
         slot = day["slots"].setdefault(str(slot_index(now)), [0.0, 0.0, 0.0])
         slot[level] += seconds
+        tick = day["ticks"].setdefault(str((now.hour * 60 + now.minute) // TICK_MIN), [0.0, 0.0, 0.0])
+        tick[level] += seconds
         if level in (WARN, BAD) and issue:
             day["issues"][issue] = day["issues"].get(issue, 0.0) + seconds
         if level in (WARN, BAD) and issue in BENT_ISSUES:
@@ -1018,6 +1026,23 @@ class History:
             moment = now - dt.timedelta(minutes=30 * back)
             slot = self.day_record(moment.date()).get("slots", {}).get(str(slot_index(moment)), [0.0, 0.0, 0.0])
             out.append((float(slot[0]), float(slot[1]), float(slot[2])))
+        return out
+
+    def today_ticks(self) -> list[tuple[float, float, float]]:
+        day = self.day_record(dt.date.today())
+        ticks, slots = day.get("ticks", {}), day.get("slots", {})
+        per_slot = 30 // TICK_MIN
+        out = []
+        for i in range(24 * 60 // TICK_MIN):
+            if str(i) in ticks:
+                out.append(tuple(float(v) for v in ticks[str(i)]))
+                continue
+            slot = str(i // per_slot)
+            filled = any(str(j) in ticks for j in range(i // per_slot * per_slot, (i // per_slot + 1) * per_slot))
+            if slot in slots and not filled:
+                out.append(tuple(float(v) / per_slot for v in slots[slot]))
+            else:
+                out.append((0.0, 0.0, 0.0))
         return out
 
     def doing_well(self, days: int = FADE_DAYS) -> bool:
@@ -1508,6 +1533,7 @@ class HudState:
     calibrated_at: Optional[str] = None
     on_call: bool = False
     checks: list = field(default_factory=list)
+    ticks: list = field(default_factory=list)
 
 
 class Hud:
@@ -2458,50 +2484,66 @@ class Hud:
     def strip_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
         ix0, ix1 = x0 + 14, x1 - 14
-        totals = [sum(slot) for slot in st.slots]
-        n = len(st.slots)
-        used = [i for i, t in enumerate(totals) if t >= 60]
-        first = min(used[0], n - STRIP_MIN_SLOTS) if used else n - STRIP_MIN_SLOTS
-        first = max(0, first)
-        shown = st.slots[first:]
-        desk = sum(sum(slot) for slot in shown)
-        good = sum(slot[0] for slot in shown)
+        parts = [float(st.today.get(k, 0)) for k in ("good_s", "warn_s", "bad_s")]
+        desk = sum(parts)
         hours, minutes = divmod(int(desk // 60), 60)
-        desk_text = f"{hours} h {minutes:02d} m" if hours else f"{minutes} m"
-        right = f"{desk_text} at desk"
-        if desk >= 60:
-            right += f" {DOT} {100 * good / desk:.0f}% good"
-        now = dt.datetime.now()
-        start = now - dt.timedelta(minutes=30 * (n - 1 - first))
-        start_text = f"{start.hour:02d}:{0 if start.minute < 30 else 30:02d}"
-        self.text(canvas, f"SINCE {start_text}", ix0, y0 + 22, 11, C_DIM, 2)
-        self.text(canvas, right, ix1, y0 + 22, 11, C_SOFT, 1, align="right")
-        m = len(shown)
-        gap = 3 if m > 24 else 6
-        bw = (ix1 - ix0 - gap * (m - 1)) / m
-        top, bottom = y0 + 40, y1 - 28
-        full = bottom - top
-        for i, slot in enumerate(shown):
-            bx0 = ix0 + i * (bw + gap)
-            total = sum(slot)
-            if total < 60:
-                self.box(canvas, bx0, bottom - 4, bx0 + bw, bottom, 2, C_LINE)
-                continue
-            height = max(6.0, full * min(1.0, total / 1800))
-            self.box(canvas, bx0, bottom - height, bx0 + bw, bottom, 3, C_TRACK)
-            yb = bottom
-            for level, part in ((GOOD, slot[0]), (WARN, slot[1]), (BAD, slot[2])):
-                h = height * part / total
-                if h >= 1:
-                    self.box(canvas, bx0, yb - h, bx0 + bw, yb, 2, COLOR[level])
-                    yb -= h
+        self.text(canvas, "TODAY AT DESK", ix0, y0 + 22, 11, C_DIM, 2)
+        self.text(canvas, f"{hours} h {minutes:02d} m" if hours else f"{minutes} m", ix1, y0 + 22, 13, C_TEXT, 2, align="right")
         if desk < 60:
-            self.text(canvas, "Your sitting time shows here, colored by posture", (ix0 + ix1) / 2, (top + bottom) / 2, 13, C_DIM, 1, align="center")
-        step = max(1, m // 4)
-        for i in range(0, m - step // 2, step):
-            moment = now - dt.timedelta(minutes=30 * (m - 1 - i))
-            self.text(canvas, f"{moment.hour:02d}:{0 if moment.minute < 30 else 30:02d}", ix0 + i * (bw + gap), y1 - 10, 10, C_DIM, 1)
-        self.text(canvas, "now", ix1, y1 - 10, 10, C_TEXT, 1, align="right")
+            self.text(canvas, "Your sitting time shows here, colored by posture", (ix0 + ix1) / 2, (y0 + y1) / 2, 13, C_DIM, 1, align="center")
+            return
+        by0, by1 = y0 + 36, y0 + 50
+        self.box(canvas, ix0, by0, ix1, by1, 4, C_TRACK)
+        bx = ix0
+        for level, part in zip((GOOD, WARN, BAD), parts):
+            w = (ix1 - ix0) * part / desk
+            if w >= 2:
+                self.box(canvas, bx, by0, bx + w, by1, 4, COLOR[level])
+            bx += w
+        lx = ix0
+        for level, part in zip((GOOD, WARN, BAD), parts):
+            cv2.circle(canvas, (self.X(lx + 4), self.Y(y0 + 70)), self.L(4), COLOR[level], -1, cv2.LINE_AA)
+            text = f"{LABEL[level]} {fmt_minutes(part)}"
+            lx += 14 + self.text(canvas, text, lx + 14, y0 + 75, 13, C_SOFT, 2) / self.s + 18
+        ticks = st.ticks or []
+        now = dt.datetime.now()
+        last = (now.hour * 60 + now.minute) // TICK_MIN
+        used = [i for i, t in enumerate(ticks[: last + 1]) if sum(t) >= 30]
+        first = max(0, min(used[0] if used else last, last - RIBBON_MIN_TICKS + 1))
+        span = last - first + 1
+        ry0, ry1 = y0 + 104, y1 - 92
+        tw = (ix1 - ix0) / span
+        self.box(canvas, ix0, ry0, ix1, ry1, 6, C_TRACK)
+        gap_start = None
+        for k in range(span + 1):
+            t = ticks[first + k] if k < span and first + k < len(ticks) else None
+            on = t is not None and sum(t) >= 30
+            if on:
+                tx0 = ix0 + k * tw
+                self.box(canvas, tx0, ry0, tx0 + tw + 0.5, ry1, 0, COLOR[int(np.argmax(t))])
+            if not on and k < span and any(sum(ticks[i]) >= 30 for i in range(first, first + k)):
+                gap_start = k if gap_start is None else gap_start
+            elif gap_start is not None:
+                if on and k - gap_start >= 2:
+                    self.text(canvas, "break", ix0 + (gap_start + k) / 2 * tw, ry1 + 16, 10, C_DIM, 1, align="center")
+                gap_start = None
+        labels = 4 if ix1 - ix0 > 400 else 2
+        for n in range(labels):
+            k = int(span * n / labels)
+            minute = (first + k) * TICK_MIN
+            self.text(canvas, f"{minute // 60:02d}:{minute % 60:02d}", ix0 + k * tw, ry1 + 38, 10, C_DIM, 1)
+        self.text(canvas, "now", ix1, ry1 + 38, 10, C_TEXT, 1, align="right")
+        halves = []
+        per = 30 // TICK_MIN
+        for h0 in range(first - first % per, last + 1, per):
+            chunk = ticks[h0:h0 + per]
+            total = sum(sum(t) for t in chunk)
+            if total >= 600:
+                halves.append((100 * sum(t[0] for t in chunk) / total, h0 * TICK_MIN))
+        if len(halves) >= 2:
+            best, worst = max(halves), min(halves)
+            line = f"Best {best[1] // 60:02d}:{best[1] % 60:02d} {best[0]:.0f}% good {DOT} Worst {worst[1] // 60:02d}:{worst[1] % 60:02d} {worst[0]:.0f}%"
+            self.text(canvas, line, ix0, y1 - 14, 12, C_SOFT, 1, max_w=ix1 - ix0)
 
     def camera_tile(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float, x0, y0, x1, y1) -> None:
         with self.video_rect(x0, y0, x1, y1):
@@ -3950,6 +3992,7 @@ class App:
             today=today,
             top_issue=self.history.top_issue(1),
             slots=self.history.last_slots(48),
+            ticks=self.history.today_ticks(),
             sit_s=self.session.sitting_seconds(now),
             break_s=alerts["break_after_min"] * 60,
             sound_note=silence or "Sound on",
