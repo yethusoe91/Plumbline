@@ -186,6 +186,8 @@ class PlumblineMenu(rumps.App):
             detail = f"Streak {fmt(state['streak_s'])} \u00b7 {detail}" if detail else f"Streak {fmt(state['streak_s'])}"
         elif status == "paused" and state.get("pause_until"):
             detail = "Until " + time.strftime("%a %H:%M", time.localtime(state["pause_until"]))
+        if state.get("moved") and status in ("good", "check", "slouch"):
+            detail = "You moved? Recalibrate for correct alerts"
         silence = state.get("silence")
         if silence and silence != "Muted":
             detail = f"{detail} ({silence.lower()})" if detail else silence

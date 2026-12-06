@@ -119,7 +119,7 @@ class Sim:
         print(("PASS " if ok else "FAIL ") + text, flush=True)
 
     def chimes(self, kind: str, since: float = 0.0, until: float = 1e12) -> int:
-        return sum(1 for t, cmd in self.spawned if cmd[0] == "afplay" and f"chime_{kind}" in cmd[1] and since <= t <= until)
+        return sum(1 for t, cmd in self.spawned if cmd[0] == "afplay" and cmd[1].endswith(f"_{kind}.wav") and since <= t <= until)
 
     def notes(self, since: float = 0.0) -> list[str]:
         return [cmd[2] for t, cmd in self.spawned if cmd[0] == "osascript" and t >= since]
@@ -450,6 +450,9 @@ def build_scenario() -> None:
     at(t + 32.2, click_action("set:sensitivity:=high"))
     at(t + 32.6, lambda: check(abs(SIM.app.config["posture"]["neck_drop_warn"] - 0.07) < 1e-6, "Sensitivity High tightens the thresholds"))
     at(t + 32.8, click_action("set:sensitivity:=normal"))
+    at(t + 32.85, click_action("set:sound_style:=music_box"))
+    at(t + 32.9, lambda: check(SIM.app.config["alerts"]["sound"] == "music_box" and SIM.spawned[-1][1][1].endswith("music_box_slouch.wav"), "picking Music box saves it and plays a preview"))
+    at(t + 32.95, click_action("set:sound_style:=bubbles"))
     at(t + 33.0, click_action("set:sound"))
     at(t + 33.2, lambda: check(SIM.app.alerter.muted, "Sound switch off mutes"))
     at(t + 33.4, click_action("set:sound"))
@@ -464,6 +467,7 @@ def build_scenario() -> None:
     at(t + 34.4, lambda: check(SIM.app.switch_requested or SIM.grabbers[-1] == 1, "choosing FaceTime in settings asks for a camera switch"))
     at(t + 35, click_action("tab:dashboard"))
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
+    at(t + 36.2, lambda: check(not SIM.app.using_gopro() and (not SIM.gopro or SIM.gopro[-1][1] is False), "GoPro screen alerts are off while using FaceTime"))
     at(t + 40, command({"cmd": "camera_auto"}))
     at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))
 

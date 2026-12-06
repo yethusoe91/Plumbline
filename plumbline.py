@@ -92,6 +92,7 @@ DEFAULT_CONFIG = {
     },
     "alerts": {
         "muted": False,
+        "sound": "bubbles",
         "slouch_alert_s": 10,
         "slouch_grace_s": 2.0,
         "repeat_s": 60,
@@ -1006,15 +1007,53 @@ class Session:
         return False
 
 
-def synth_chime(path: Path, notes: list[float], spacing: float = 0.22, volume: float = 0.22, rate: int = 44100) -> None:
-    tail = 0.9
-    total = np.zeros(int(rate * (spacing * (len(notes) - 1) + tail)))
-    t = np.arange(int(rate * tail)) / rate
-    envelope = np.exp(-t * 5.5) * np.minimum(1.0, t / 0.012)
-    for i, freq in enumerate(notes):
-        tone = (np.sin(2 * np.pi * freq * t) + 0.25 * np.sin(4 * np.pi * freq * t)) * envelope
-        start = int(rate * spacing * i)
+def _note(kind: str, freq: float, rate: int) -> np.ndarray:
+    if kind == "boop":
+        t = np.arange(int(rate * 0.22)) / rate
+        f = freq * (1 + 0.55 * np.minimum(t / 0.07, 1.0))
+        phase = 2 * np.pi * np.cumsum(f) / rate
+        env = np.minimum(1.0, t / 0.004) * np.exp(-t * 16)
+        return (np.sin(phase) + 0.12 * np.sin(2 * phase)) * env
+    if kind == "bell":
+        t = np.arange(int(rate * 1.1)) / rate
+        attack = np.minimum(1.0, t / 0.003)
+        out = np.zeros_like(t)
+        for ratio, amp, decay in ((1.0, 1.0, 4.0), (2.0, 0.28, 7.0), (3.0, 0.12, 9.0), (4.2, 0.06, 14.0)):
+            out += amp * np.sin(2 * np.pi * freq * ratio * t) * np.exp(-t * decay)
+        return out * attack * (1 + 0.04 * np.sin(2 * np.pi * 5 * t))
+    t = np.arange(int(rate * 0.9)) / rate
+    env = np.exp(-t * 5.5) * np.minimum(1.0, t / 0.012)
+    return (np.sin(2 * np.pi * freq * t) + 0.25 * np.sin(4 * np.pi * freq * t)) * env
+
+
+SOUND_STYLES = {
+    "bubbles": ("Bubbles", "boop", {
+        "slouch": [(0.0, 784.0), (0.13, 1046.5)],
+        "break": [(0.0, 784.0), (0.12, 988.0), (0.24, 1175.0), (0.36, 1568.0)],
+        "eye": [(0.0, 1318.5), (0.09, 1568.0), (0.18, 2093.0)],
+    }),
+    "music_box": ("Music box", "bell", {
+        "slouch": [(0.0, 1568.0), (0.16, 1318.5)],
+        "break": [(0.0, 1046.5), (0.15, 1318.5), (0.30, 1568.0), (0.45, 2093.0)],
+        "eye": [(0.0, 1318.5), (0.12, 1568.0), (0.24, 2093.0)],
+    }),
+    "classic": ("Classic", "chime", {
+        "slouch": [(0.0, 659.25), (0.22, 523.25)],
+        "break": [(0.0, 523.25), (0.22, 659.25), (0.44, 783.99)],
+        "eye": [(0.0, 783.99), (0.22, 1046.5)],
+    }),
+}
+SOUND_VERSION = 2
+
+
+def synth_sound(path: Path, style: str, kind: str, volume: float = 0.24, rate: int = 44100) -> None:
+    _, voice, kinds = SOUND_STYLES[style]
+    notes = [(int(rate * start), _note(voice, freq, rate)) for start, freq in kinds[kind]]
+    total = np.zeros(max(start + len(tone) for start, tone in notes))
+    for start, tone in notes:
         total[start : start + len(tone)] += tone
+    fade = min(len(total), int(rate * 0.02))
+    total[-fade:] *= np.linspace(1, 0, fade)
     total = total / np.max(np.abs(total)) * volume
     pcm = (total * 32767).astype(np.int16)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1091,17 +1130,22 @@ def in_quiet_hours(quiet: dict, moment: Optional[dt.datetime] = None) -> bool:
 
 
 class Alerter:
-    SOUNDS = {"slouch": [659.25, 523.25], "break": [523.25, 659.25, 783.99], "eye": [783.99, 1046.5]}
-
     def __init__(self, alerts: dict):
         self.cfg = alerts
         self.calls = CallDetector()
-        self.paths = {}
-        for name, notes in self.SOUNDS.items():
-            path = SOUNDS_DIR / f"chime_{name}.wav"
-            if not path.exists():
-                synth_chime(path, notes)
-            self.paths[name] = path
+        self.sound_path(self.style, "slouch")
+
+    @property
+    def style(self) -> str:
+        style = self.cfg.get("sound", "bubbles")
+        return style if style in SOUND_STYLES else "bubbles"
+
+    @staticmethod
+    def sound_path(style: str, kind: str) -> Path:
+        path = SOUNDS_DIR / f"v{SOUND_VERSION}_{style}_{kind}.wav"
+        if not path.exists():
+            synth_sound(path, style, kind)
+        return path
 
     @property
     def muted(self) -> bool:
@@ -1120,11 +1164,11 @@ class Alerter:
             return "On a call"
         return None
 
-    def chime(self, kind: str) -> None:
-        if self.silence_reason():
+    def chime(self, kind: str, force: bool = False) -> None:
+        if self.silence_reason() and not force:
             return
-        path = str(self.paths[kind])
         try:
+            path = str(self.sound_path(self.style, kind))
             if SYSTEM == "Darwin":
                 self._spawn(["afplay", path])
             elif SYSTEM == "Windows":
@@ -1208,6 +1252,16 @@ def pct_color(pct: Optional[float]) -> tuple[int, int, int]:
     return C_GOOD if pct >= 80 else C_CHECK if pct >= 60 else C_BAD
 
 
+def calibrated_note(stamp: str) -> str:
+    try:
+        moment = dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ""
+    days = (dt.date.today() - moment.date()).days
+    when = "today" if days == 0 else "yesterday" if days == 1 else moment.strftime("%d %b")
+    return f"Calibrated {when} {moment:%H:%M}"
+
+
 @dataclass
 class HudState:
     level: Optional[int]
@@ -1246,6 +1300,11 @@ class HudState:
     away_reset_s: float
     settings_rows: list = field(default_factory=list)
     demo: bool = False
+    eye_next_s: Optional[float] = None
+    sound_name: str = "Bubbles"
+    moved: bool = False
+    calibrated_at: Optional[str] = None
+    on_call: bool = False
 
 
 class Hud:
@@ -1440,10 +1499,14 @@ class Hud:
             cv2.circle(canvas, P(p), lw(5), C_INK, -1, cv2.LINE_AA)
             cv2.circle(canvas, P(p), lw(5), guide, lw(3), cv2.LINE_AA)
 
-    def compact_button(self, canvas, x0, y0, x1, y1, label: str, action: str, bg=C_TILE) -> None:
+    def compact_button(self, canvas, x0, y0, x1, y1, label: str, action: str, bg=C_TILE, fg=None) -> None:
         hovered = self._hovered(x0, y0, x1, y1)
-        self.box(canvas, x0, y0, x1, y1, 9, (C_PAUSE_RING if bg == C_TRACK else C_TRACK) if hovered else bg)
-        self.text(canvas, label, (x0 + x1) / 2, (y0 + y1) / 2 + 5, 13, C_TEXT if hovered else C_SOFT, 2, max_w=x1 - x0 - 10, align="center")
+        if fg is not None:
+            fill = tuple(min(255, int(c * 1.12)) for c in bg) if hovered else bg
+        else:
+            fill = (C_PAUSE_RING if bg == C_TRACK else C_TRACK) if hovered else bg
+        self.box(canvas, x0, y0, x1, y1, 9, fill)
+        self.text(canvas, label, (x0 + x1) / 2, (y0 + y1) / 2 + 5, 13, fg or (C_TEXT if hovered else C_SOFT), 2, max_w=x1 - x0 - 10, align="center")
         self._register(x0, y0, x1, y1, action)
 
     def button(self, canvas, x0, y0, x1, y1, label: str, key: str, action: str) -> None:
@@ -1786,6 +1849,8 @@ class Hud:
                 tip = f"Until {time.strftime('%H:%M', time.localtime(st.pause_until))}. Camera released."
             else:
                 tip = "Camera released. Press Resume to continue."
+        elif mode == "nocam" and st.on_call:
+            badge, label, color, tip = None, "On a call", C_SOFT, "Camera is busy. Plumbline continues after the call."
         elif mode == "nocam":
             badge, label, color, tip = None, "Camera", C_NEUTRAL, "Camera not available. Reconnecting..."
         elif mode == "eye":
@@ -1803,7 +1868,9 @@ class Hud:
         elif mode == "slouch":
             bg = bgr("2A1513")
             right_label, right_value = "SLOUCHING FOR", fmt_duration(st.slouch_s)
-            sub = st.sub_tip
+            sub = "Moved your seat or camera? Press Recalibrate." if st.moved else st.sub_tip
+        elif st.moved:
+            tip, tip_color = "Looks like you moved. Recalibrate?", C_EYE
         if mode in ("live", "slouch") and st.calibrated and st.calibrating_left is None and st.break_s > 0 and st.sit_s >= st.break_s and mode != "slouch":
             tip, tip_color = f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", C_CHECK
         self.box(canvas, x0, y0, x1, y1, 16, bg)
@@ -1812,6 +1879,8 @@ class Hud:
         self.text(canvas, tip, x0 + 22, y0 + 104, 19, tip_color, 2, max_w=x1 - x0 - 44 - (0 if not right_value else 150))
         if sub:
             self.text(canvas, sub, x0 + 22, y0 + 126, 13, C_SLOUCH_SOFT, 1, max_w=x1 - x0 - 200)
+        if mode == "live" and not right_value and st.calibrated and st.calibrating_left is None and st.calibrated_at:
+            self.text(canvas, calibrated_note(st.calibrated_at), x1 - 22, y1 - 16, 11, C_DIM, 1, align="right")
         if mode == "eye" and st.eye_left is not None:
             cx, cy, r = x1 - 64, (y0 + y1) / 2, 40
             cv2.circle(canvas, (self.X(cx), self.Y(cy)), self.L(r), C_EYE_TRACK, self.L(7), cv2.LINE_AA)
@@ -1829,12 +1898,17 @@ class Hud:
         a0, a1 = x0, x0 + w
         pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
         self.tile(canvas, a0, y0, a1, y1, "TODAY", pct_text, pct_color(st.today_pct) if st.today_pct is not None else C_TEXT)
-        bx = a1 - 14 - 7 * 6
-        for i, (_, pct) in enumerate(st.week):
-            height = 5 if pct is None else max(4, 28 * pct / 100)
-            self.box(canvas, bx + i * 6, y1 - 16 - height, bx + i * 6 + 4, y1 - 16, 2, C_TEXT if i == len(st.week) - 1 else C_MUTED_BAR)
+        if st.today_pct is None:
+            self.text(canvas, "needs 1 min at desk", a0 + 14, y1 - 12, 11, C_DIM, 1)
+        elif st.yesterday_pct is not None:
+            diff = round(st.today_pct - st.yesterday_pct)
+            note = "same as yesterday" if diff == 0 else f"{'+' if diff > 0 else '-'}{abs(diff)} vs yesterday"
+            self.text(canvas, note, a0 + 14, y1 - 12, 11, C_GOOD if diff > 0 else C_DIM if diff == 0 else C_CHECK, 2)
         b0 = a1 + gap
         self.tile(canvas, b0, y0, b0 + w, y1, "GOOD STREAK", fmt_duration(st.streak_s))
+        best = float(st.today.get("best_streak_s", 0))
+        if best >= 60:
+            self.text(canvas, f"best today {fmt_duration(max(best, st.streak_s))}", b0 + 14, y1 - 12, 11, C_DIM, 1)
         c0 = b0 + w + gap
         ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
         sit_color = C_TEXT if ratio < 0.85 else C_CHECK if ratio < 1 else C_BAD
@@ -1850,9 +1924,10 @@ class Hud:
         n = len(st.week)
         gap = 8
         bw = (x1 - x0 - 28 - gap * (n - 1)) / n
-        top, bottom = y0 + 50, y1 - 26
+        top, bottom = y0 + 34, y1 - 26
         goal = bottom - (bottom - top) * 0.8
         self.dashed(canvas, (self.X(x0 + 14), self.Y(goal)), (self.X(x1 - 14), self.Y(goal)), C_LINE, self.L(1), self.L(3), self.L(4))
+        self.text(canvas, "80% goal", x1 - 14, y0 + 22, 10, C_DIM, 1, align="right")
         for i, (day, pct) in enumerate(st.week):
             bx = x0 + 14 + i * (bw + gap)
             today = i == n - 1
@@ -1861,7 +1936,8 @@ class Hud:
             else:
                 bt = bottom - (bottom - top) * pct / 100
                 self.box(canvas, bx, bt, bx + bw, bottom, 4, pct_color(pct))
-                self.text(canvas, f"{pct:.0f}", bx + bw / 2, bt - 5, 10, C_TEXT if today else C_DIM, 2, align="center")
+                if bottom - bt >= 22:
+                    self.text(canvas, f"{pct:.0f}", bx + bw / 2, bt + 15, 11, C_INK, 3, align="center")
             self.text(canvas, "Today" if today else day.strftime("%a")[:2], bx + bw / 2, y1 - 9, 10, C_TEXT if today else C_DIM, 2 if today else 1, align="center")
 
     def issue_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
@@ -1879,8 +1955,8 @@ class Hud:
         cw = (x1 - x0 - 28) / 3
         for i, (value, name) in enumerate(stats):
             cx = x0 + 14 + i * cw
-            self.text(canvas, value, cx, y1 - 26, 20, C_TEXT, 3)
-            self.text(canvas, name, cx, y1 - 10, 10, C_DIM, 1)
+            self.text(canvas, value, cx, y1 - 28, 20, C_TEXT, 3)
+            self.text(canvas, name, cx, y1 - 11, 11, C_DIM, 1)
 
     def strip_card(self, canvas, st: HudState, x0, y0, x1, y1, live_color) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
@@ -1927,9 +2003,39 @@ class Hud:
                     cv2.circle(canvas, (self.X(cx), self.Y(cy)), self.L(30), C_PAUSE_RING, self.L(2), cv2.LINE_AA)
                     self.glyph(canvas, "pause", cx, cy, 13, C_SOFT)
                 else:
-                    self.text(canvas, "No camera", cx, cy + 6, 16, C_DIM, 2, align="center")
+                    self.text(canvas, "Camera in use" if st.on_call else "No camera", cx, cy + 6, 16, C_DIM, 2, align="center")
         if st.toast:
             self.pill(canvas, st.toast, (x0 + x1) / 2, y1 - 22, 12, C_TEXT, C_BG, alpha=0.85, pad=10)
+
+    def up_next_card(self, canvas, st: HudState, mode: str, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        self.text(canvas, "UP NEXT", x0 + 14, y0 + 22, 11, C_DIM, 2)
+
+        def until(seconds: Optional[float]) -> str:
+            if seconds is None:
+                return "Off"
+            if seconds <= 0:
+                return "now"
+            return f"in {max(1, math.ceil(seconds / 60))} min"
+
+        if mode == "paused":
+            rows = [("Monitoring", "paused", C_SOFT)]
+            if st.pause_until:
+                rows.append(("Resumes", time.strftime("%H:%M", time.localtime(st.pause_until)), C_TEXT))
+        else:
+            stand = st.break_s - st.sit_s if st.break_s > 0 else None
+            rows = [
+                ("Stand up", until(stand), C_CHECK if stand is not None and stand <= 0 else C_TEXT),
+                ("Eye break", "now" if st.eye_left is not None else until(st.eye_next_s), C_EYE if st.eye_left is not None else C_TEXT),
+                ("Chimes", f"On {DOT} {st.sound_name}" if st.sound_on else st.sound_note, C_TEXT if st.sound_on else C_CHECK),
+            ]
+        row_h = (y1 - y0 - 40) / 3
+        for i, (label, value, color) in enumerate(rows):
+            ry = y0 + 36 + i * row_h
+            if i:
+                cv2.line(canvas, (self.X(x0 + 14), self.Y(ry)), (self.X(x1 - 14), self.Y(ry)), C_LINE, 1, cv2.LINE_AA)
+            self.text(canvas, label, x0 + 14, ry + row_h / 2 + 6, 15, C_SOFT, 2)
+            self.text(canvas, value, x1 - 14, ry + row_h / 2 + 6, 15, color, 2, align="right")
 
     def dashboard(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float) -> None:
         self.hero(canvas, st, mode, 20, 64, 650, 200)
@@ -1938,6 +2044,8 @@ class Hud:
         self.issue_card(canvas, st, 340, 314, 650, 452)
         self.strip_card(canvas, st, 20, 462, 650, 580, self.level_color if st.level is not None and mode in ("live", "slouch") else None)
         self.camera_tile(canvas, frame, landmarks, st, mode, min_vis, 660, 64, 1004, 322)
+        if not st.demo and self.coach_alpha < 0.99:
+            self.up_next_card(canvas, st, mode, 660, 332, 1004, 520)
         issue = None if st.demo else self.coach_last
         alpha = 1.0 if st.demo else self.coach_alpha
         if alpha > 0.01 and (st.demo or self.coach_last is not None):
@@ -1957,7 +2065,12 @@ class Hud:
         bw = (1004 - 660 - gap * 2) / 3
         for i, (label, action) in enumerate(actions):
             bx = 660 + i * (bw + gap)
-            self.compact_button(canvas, bx, 530, bx + bw, 580, label, action)
+            if action == "calibrate" and st.moved:
+                self.compact_button(canvas, bx, 530, bx + bw, 580, "Recalibrate", action, C_EYE, C_INK)
+            elif action == "calibrate" and not st.calibrated and st.calibrating_left is None and mode in ("live", "slouch"):
+                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action, C_GOOD, C_INK)
+            else:
+                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action)
 
     def settings_view(self, canvas, st: HudState) -> None:
         cols = {0: (20.0, 504.0), 1: (520.0, 1004.0)}
@@ -2030,6 +2143,20 @@ class Hud:
         else:
             mode = "live"
 
+        if mode == "slouch":
+            frame_color, frame_w = C_BAD, 7
+            if st.pulse and st.slouch_alerting:
+                phase = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.2)
+                frame_color = tuple(int(c * (0.7 + 0.3 * phase)) for c in C_BAD)
+        elif mode == "eye":
+            frame_color, frame_w = C_EYE, 5
+        elif mode in ("paused", "nocam"):
+            frame_color, frame_w = C_LINE, 5
+        else:
+            frame_color, frame_w = self.level_color, 5
+        canvas[:] = frame_color
+        self.box(canvas, frame_w, frame_w, self.W - frame_w, self.H - frame_w, 18, C_BG)
+
         self.tabs(canvas, st)
         if st.tab == "history":
             with self.content_area(66):
@@ -2039,19 +2166,6 @@ class Hud:
         else:
             self.dashboard(canvas, frame, landmarks, st, mode, min_vis)
 
-        if mode == "slouch":
-            border_color, border = C_BAD, 5
-        elif mode == "eye":
-            border_color, border = C_EYE, 3
-        elif mode in ("paused", "nocam"):
-            border_color, border = C_LINE, 3
-        else:
-            border_color, border = self.level_color, 3
-        if mode == "slouch" and st.pulse and st.slouch_alerting:
-            phase = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.2)
-            glow = tuple(int(c * (0.25 + 0.35 * phase)) for c in C_BAD)
-            self.box(canvas, 3, 3, self.W - 3, self.H - 3, 26, glow, 4)
-        self.box(canvas, 8 + border / 2, 8 + border / 2, self.W - 8 - border / 2, self.H - 8 - border / 2, 22, border_color, border)
         if st.toast and st.tab != "dashboard":
             self.pill(canvas, st.toast, self.W / 2, self.H - 40, 14, C_TEXT, C_BG, alpha=0.9)
         if st.show_help:
@@ -2157,6 +2271,53 @@ def set_login(enabled: bool) -> bool:
     return True
 
 
+class MoveDetector:
+    SHIFT_X = 0.12
+    SHIFT_Y = 0.12
+    FARTHER = 0.75
+    HOLD_S = 15.0
+    STUCK_S = 180.0
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.moved = False
+        self._off_since: Optional[float] = None
+        self._ok_since: Optional[float] = None
+        self._bad_since: Optional[float] = None
+
+    def off(self, m: Metrics, base: dict) -> bool:
+        if base.get("mid_x") is not None and m.mid_x is not None and abs(m.mid_x - base["mid_x"]) > self.SHIFT_X:
+            return True
+        if base.get("shoulder_y") is not None and m.shoulder_y is not None and abs(m.shoulder_y - base["shoulder_y"]) > self.SHIFT_Y:
+            return True
+        if base.get("shoulder_width") and m.shoulder_width is not None and m.shoulder_width / base["shoulder_width"] < self.FARTHER:
+            return True
+        return False
+
+    def update(self, m: Optional[Metrics], base: Optional[dict], level: Optional[int], now: float) -> bool:
+        if m is None or not base:
+            self._off_since = self._ok_since = None
+            return self.moved
+        if self.off(m, base):
+            self._ok_since = None
+            self._off_since = self._off_since or now
+        else:
+            self._off_since = None
+            self._ok_since = self._ok_since or now
+        if level in (WARN, BAD):
+            self._bad_since = self._bad_since or now
+        else:
+            self._bad_since = None
+        stuck = self._bad_since is not None and now - self._bad_since >= self.STUCK_S
+        if (self._off_since is not None and now - self._off_since >= self.HOLD_S) or stuck:
+            self.moved = True
+        elif self.moved and self._ok_since is not None and now - self._ok_since >= 5.0 and level == GOOD:
+            self.moved = False
+        return self.moved
+
+
 class CommandInbox:
     def __init__(self, path: Path):
         self.path = path
@@ -2256,6 +2417,7 @@ class App:
         self.inbox = CommandInbox(COMMAND_PATH)
         self.tab = "dashboard"
         self.demo_until: Optional[float] = None
+        self.mover = MoveDetector()
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2391,13 +2553,14 @@ class App:
             {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
              "options": [(k, k.capitalize(), k == level) for k in ("low", "normal", "high")]},
             {"col": 1, "kind": "segment", "label": "Camera", "action": "set:camera", "options": camera_options},
+            {"col": 1, "kind": "header", "label": "SOUND"},
+            {"col": 1, "kind": "segment", "label": "Alert sound", "action": "set:sound_style",
+             "options": [(k, v[0], k == self.alerter.style) for k, v in SOUND_STYLES.items()]},
             {"col": 1, "kind": "header", "label": "GOPRO AND APP"},
-            {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts", "value": self.gopro.enabled, "action": "set:gopro"},
+            {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts" if self.using_gopro() else "GoPro screen (GoPro not in use)", "value": self.gopro.enabled, "action": "set:gopro"},
             {"col": 1, "kind": "toggle", "label": "Start at login", "value": login_enabled(), "action": "set:login"},
             {"col": 1, "kind": "toggle", "label": "Show % in menu bar", "value": cfg["menubar"]["show_pct"], "action": "set:menubar.show_pct"},
             {"col": 1, "kind": "toggle", "label": "Weekly summary", "value": alerts["weekly_summary"], "action": "set:alerts.weekly_summary"},
-            {"col": 1, "kind": "header", "label": " "},
-            {"col": 1, "kind": "action", "label": "Calibrate now", "action": "calibrate"},
             {"col": 1, "kind": "action", "label": "Quit Plumbline", "action": "quit"},
         ]
         return rows
@@ -2425,6 +2588,9 @@ class App:
             set_login(not login_enabled())
         elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary"):
             set_path(cfg, key, not get_path(cfg, key))
+        elif key == "sound_style" and op.startswith("=") and op[1:] in SOUND_STYLES:
+            cfg["alerts"]["sound"] = op[1:]
+            self.alerter.chime("slouch", force=True)
         elif key == "sensitivity" and op.startswith("=") and op[1:] in SENSITIVITY:
             factor = SENSITIVITY[op[1:]]
             cfg["posture"]["sensitivity"] = op[1:]
@@ -2602,6 +2768,7 @@ class App:
         self.persist()
         self.smoother.state = None
         self.alerter.chime("break")
+        self.mover.reset()
         self.show_toast("Calibrated - baseline saved", 3.0)
 
     def pause(self, reason: str, until: Optional[float] = None) -> None:
@@ -2766,6 +2933,10 @@ class App:
         self.cameras = camera_names() or self.cameras
         return bool(cam["require_external"] or not cam["auto_select"]) and resolve_camera(cam, self.max_scan, self.cameras) is None
 
+    def using_gopro(self) -> bool:
+        name = self.cameras.get(self.camera_index, "") if self.camera_index is not None else ""
+        return any(word in name.lower() for word in PREFERRED_CAMERA_WORDS)
+
     def front_screen_wanted(self, now: float, level: Optional[int]) -> bool:
         if self.session.break_due(now):
             return True
@@ -2832,6 +3003,8 @@ class App:
             "slouch": "Slouch",
         }
         tip = self.current_tip() if status in ("good", "check", "slouch") else ""
+        if status == "nocam" and self.alerter.calls.mic_in_use():
+            labels["nocam"], tip = "On a call", "Camera busy. Continues after the call."
         if status in ("good", "check", "slouch") and self.baseline is None:
             tip = "Not calibrated - choose Calibrate now"
         cam = self.config["camera"]
@@ -2856,6 +3029,7 @@ class App:
             "paused": self.paused,
             "pause_until": self.pause_until,
             "window_visible": self.window_visible,
+            "moved": self.mover.moved,
             "login": login_enabled(),
             "login_available": APP_BUNDLE.exists(),
             "settings": True,
@@ -2939,6 +3113,11 @@ class App:
             away_reset_s=float(alerts["away_reset_s"]),
             settings_rows=self.settings_rows() if self.tab == "settings" else [],
             demo=self.demo_until is not None and now < self.demo_until,
+            eye_next_s=max(0.0, float(alerts["eye_break_min"]) * 60 - self.session.eye_present_s) if float(alerts["eye_break_min"]) > 0 else None,
+            sound_name=SOUND_STYLES[self.alerter.style][0],
+            moved=self.mover.moved,
+            calibrated_at=baseline.get("calibrated_at"),
+            on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )
 
     def run(self, index: int) -> str:
@@ -3012,6 +3191,8 @@ class App:
                         self.assessment = assess(metrics, self.baseline, self.config["posture"], self.view)
                         self.shown_reason[self.assessment.level] = self.assessment
                         self.level = self.status.update(self.assessment.level, loop_start)
+                        if self.calib_until is None:
+                            self.mover.update(metrics, self.baseline, self.level, loop_start)
                     fps_n += 1
             if self.paused:
                 self.level, landmarks = None, None
@@ -3040,7 +3221,7 @@ class App:
                 issue = self.assessment.issue if self.level in (WARN, BAD) else None
                 self.session.update(now, self.level, issue)
                 self.run_alerts(now, self.assessment.reason)
-            self.gopro.set_wanted(not self.paused and self.front_screen_wanted(now, self.level), now)
+            self.gopro.set_wanted(not self.paused and self.using_gopro() and self.front_screen_wanted(now, self.level), now)
             self.history.save()
             self.publish_state(now, camera_ok)
             self.check_weekly(now)

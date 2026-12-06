@@ -54,8 +54,12 @@ Everything runs on your machine. The only network call is a one-time download of
 - **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color. While you slouch, the bob fills up with red like a gauge; it is full when the chime plays. No text by default.
   - The menu keeps daily actions only: show / hide the mini screen, calibrate, history, pause for 30 min or until tomorrow (or resume), mute, **How to sit…** (plays the coach on the dashboard), **Settings…** (opens the Settings tab) and quit.
   - Closing the mini-screen window keeps Plumbline running in the menu bar. Choose **Show mini screen** to bring it back.
-- **Mini app tabs.** The mini screen has three tabs: **Dashboard** (status and tip, a small camera view with the posture lines, Today / Good streak / Sitting, last 7 days, most common issue, last 24 h, and the coach card when posture is wrong), **History** (7-day chart) and **Settings**. Click a tab, or press `Tab`, `H` or `,`.
+- **Mini app tabs.** The mini screen has three tabs: **Dashboard** (status and tip, a small camera view with the posture lines, Today / Good streak / Sitting, last 7 days, most common issue, last 24 h, an **Up next** card with stand-up / eye-break / chime state, and the coach card when posture is wrong), **History** (7-day chart) and **Settings**. Click a tab, or press `Tab`, `H` or `,`.
 - **Settings tab.** Change chime delay, repeat, stand-up and eye-break times, sound, mute during calls, quiet hours, sensitivity (Low / Normal / High), camera (Auto / HERO9 / FaceTime), GoPro alerts, start at login, % in the menu bar and the weekly summary. Changes apply at once and are saved to `config.json`. No browser, no web server.
+- **Alert sound.** Pick **Bubbles** (soft boops, default), **Music box** or **Classic** in Settings; picking one plays a preview.
+- **Moved? Recalibrate.** If your shoulders shift sideways or up/down, or you sit much farther back, for 15 s, or you stay Check/Slouch for 3 min, the dashboard asks "Looks like you moved. Recalibrate?" and the Calibrate button turns blue. It never recalibrates by itself. The status card shows when you last calibrated.
+- **Video calls.** macOS usually shares the camera, so monitoring continues during a call with chimes muted. If the call app takes the camera, the dashboard shows **On a call** and resumes by itself afterwards.
+- **GoPro front-screen alerts** run only while the GoPro is the active camera.
 - **Quiet chimes.**
   - Chimes are muted automatically while any app uses the microphone (Zoom, Meet, FaceTime calls).
   - Optional quiet hours, for example 22:00 to 09:00.
@@ -279,7 +283,7 @@ How the app makes sound and notifications on each platform:
 | Linux | `paplay` / `aplay` | `notify-send` |
 | Windows | `winsound` | — |
 
-The chimes are generated locally into `sounds/` on first run. No extra packages are needed for sound or notifications.
+The alert sounds are generated locally into `sounds/` the first time each one is needed. No extra packages are needed for sound or notifications.
 
 ## Troubleshooting
 
