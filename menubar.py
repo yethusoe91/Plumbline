@@ -26,6 +26,7 @@ ICON_FOR = {
 }
 ACCESSORY_POLICY = 1
 ICON_POINTS = 15
+SLOUCH_STEPS = 6
 TITLE_POINTS = 11
 STATUS_RGB = {
     "good": (0x3D, 0xDC, 0x97),
@@ -162,13 +163,17 @@ class PlumblineMenu(rumps.App):
         self.state = state
         status = state.get("status", "waiting")
         icon = ICONS / f"{ICON_FOR.get(status, 'waiting')}.png"
+        if status == "slouch":
+            limit = max(1.0, float(state.get("slouch_alert_s", 10)))
+            step = min(SLOUCH_STEPS, int(SLOUCH_STEPS * state.get("slouch_s", 0) / limit) + 1)
+            candidate = ICONS / f"slouch_{step}.png"
+            if candidate.exists():
+                icon = candidate
         if str(icon) != self.icon or not self.sized:
             self.sized = True
             self.set_icon(icon)
         pct = state.get("today_pct")
-        if status == "slouch" and state.get("slouch_s", 0) > 0:
-            self.set_title(fmt(state["slouch_s"]))
-        elif status == "paused":
+        if status == "paused":
             self.set_title("")
         elif status in ("waiting", "nocam"):
             self.set_title("")

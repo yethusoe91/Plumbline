@@ -1924,7 +1924,7 @@ class Hud:
         return canvas
 
 
-def make_icon_image(size: int, color, filled: bool, dashed: bool, background: bool = False) -> np.ndarray:
+def make_icon_image(size: int, color, filled: bool, dashed: bool, background: bool = False, level: Optional[float] = None) -> np.ndarray:
     big = size * 8
     img = np.zeros((big, big, 4), dtype=np.uint8)
     if background:
@@ -1945,7 +1945,18 @@ def make_icon_image(size: int, color, filled: bool, dashed: bool, background: bo
     cv2.line(img, P(0.5, 0.0), P(0.5, 0.36), string_color, max(1, int(span * 0.09)), cv2.LINE_AA)
     diamond = np.array([P(0.5, 0.98), P(0.12, 0.55), P(0.5, 0.36), P(0.88, 0.55)])
     paint = (*color, 255)
-    if filled:
+    if level is not None:
+        mask = np.zeros((big, big), dtype=np.uint8)
+        cv2.fillPoly(mask, [diamond], 255, cv2.LINE_AA)
+        top, bottom = diamond[:, 1].min(), diamond[:, 1].max()
+        cut = int(bottom - (bottom - top) * level)
+        fill = np.zeros_like(img)
+        fill[:] = paint
+        region = mask.copy()
+        region[:cut] = 0
+        img[region > 0] = fill[region > 0]
+        cv2.polylines(img, [diamond], True, paint, max(1, int(span * 0.08)), cv2.LINE_AA)
+    elif filled:
         cv2.fillPoly(img, [diamond], paint, cv2.LINE_AA)
     elif dashed:
         pts = list(diamond) + [diamond[0]]
@@ -1971,8 +1982,12 @@ def make_menubar_icons() -> None:
     }
     for name, (color, filled, dashed) in specs.items():
         cv2.imwrite(str(MENUBAR_ICONS / f"{name}.png"), make_icon_image(36, color, filled, dashed))
+    for step in range(SLOUCH_STEPS + 1):
+        cv2.imwrite(str(MENUBAR_ICONS / f"slouch_{step}.png"), make_icon_image(36, C_BAD, False, False, level=step / SLOUCH_STEPS))
     cv2.imwrite(str(MENUBAR_ICONS / "app.png"), make_icon_image(256, C_GOOD, True, False, background=True))
 
+
+SLOUCH_STEPS = 6
 
 LOGIN_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2940,6 +2955,7 @@ class App:
             "sit_s": self.session.sitting_seconds(now),
             "break_s": self.config["alerts"]["break_after_min"] * 60,
             "slouch_s": self.session.slouch_seconds(now),
+            "slouch_alert_s": float(self.config["alerts"]["slouch_alert_s"]),
             "muted": self.alerter.muted,
             "silence": self.alerter.silence_reason(),
             "gopro_screen": self.gopro.enabled,

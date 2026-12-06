@@ -51,7 +51,7 @@ Everything runs on your machine. The only network call is a one-time download of
   - On quit, the original front-screen setting is restored.
   - On connect, Plumbline sets the rear-screen saver to 1 min (the rear screen goes dark to save power and heat) and the front-screen saver to "Never", so alerts can always light the front screen. Change these under `gopro_screen.apply_on_connect`: setting `159` is the rear saver (1 = 1 min, 0 = never) and `158` is the front saver (0 = never, 1 = match rear). `86` = 0 keeps GoPro voice control (the always-listening microphone) off, and `87` = 0 mutes camera beeps.
   - Press `G` to turn the feature on or off.
-- **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color, today's good % and, while you slouch, the slouch timer.
+- **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color. While you slouch, the bob fills up with red like a gauge; it is full when the chime plays. No text by default.
   - The menu keeps daily actions only: show / hide the mini screen, calibrate, history, pause for 30 min or until tomorrow (or resume), mute, **How to sit…**, settings and quit.
   - Closing the mini-screen window keeps Plumbline running in the menu bar. Choose **Show mini screen** to bring it back.
 - **Settings page.** **Settings…** in the menu opens a local page (127.0.0.1 only, secret link). It has an animated **How to sit** guide, this week's summary, camera choice, start at login, alerts, quiet hours, GoPro options, the menu-bar % option and (folded away) posture sensitivity. Changes apply at once and are saved to `config.json`.
