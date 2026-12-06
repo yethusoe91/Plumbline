@@ -125,7 +125,7 @@ DEFAULT_CONFIG = {
         "restore_on_exit": True,
         "apply_on_connect": {"159": 1, "158": 0, "86": 0, "87": 0},
     },
-    "menubar": {"show_pct": False, "live_icon": True},
+    "menubar": {"show_pct": False},
 }
 
 GOPRO_FRONT_LCD_SETTING = 154
@@ -2672,24 +2672,42 @@ def make_icon_image(size: int, color, filled: bool, dashed: bool, background: bo
     return cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
 
 
+NATIVE_ICON_PX = 36
+NATIVE_DOTS = {
+    "good": C_GOOD,
+    "check": C_CHECK,
+    "slouch": C_BAD,
+    "recalibrate": C_EYE,
+    "grey": bgr("8A929E"),
+    "none": None,
+}
+NATIVE_INK = {"dark": (255, 255, 255, 235), "light": (0, 0, 0, 220)}
+
+
+def native_icon(ink, dot) -> np.ndarray:
+    k = 8
+    n = NATIVE_ICON_PX * k
+
+    def p(x: float, y: float) -> tuple[int, int]:
+        return int(x * k), int(y * k)
+
+    img = np.zeros((n, n, 4), np.uint8)
+    cv2.line(img, p(15, 2), p(15, 11), ink, int(2.4 * k), cv2.LINE_AA)
+    diamond = np.array([p(15, 11), p(7, 21), p(15, 33), p(23, 21)])
+    cv2.polylines(img, [diamond], True, ink, int(2.4 * k), cv2.LINE_AA)
+    if dot is not None:
+        cv2.circle(img, p(28, 28), int(7.6 * k), (0, 0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(img, p(28, 28), int(5.4 * k), (int(dot[0]), int(dot[1]), int(dot[2]), 255), -1, cv2.LINE_AA)
+    return cv2.resize(img, (NATIVE_ICON_PX, NATIVE_ICON_PX), interpolation=cv2.INTER_AREA)
+
+
 def make_menubar_icons() -> None:
     MENUBAR_ICONS.mkdir(exist_ok=True)
-    grey = bgr("A9B1BD")
-    specs = {
-        "good": (C_GOOD, True, False),
-        "check": (C_CHECK, True, False),
-        "slouch": (C_BAD, True, False),
-        "paused": (grey, False, False),
-        "waiting": (grey, False, True),
-    }
-    for name, (color, filled, dashed) in specs.items():
-        cv2.imwrite(str(MENUBAR_ICONS / f"{name}.png"), make_icon_image(36, color, filled, dashed))
-    for step in range(SLOUCH_STEPS + 1):
-        cv2.imwrite(str(MENUBAR_ICONS / f"slouch_{step}.png"), make_icon_image(36, C_BAD, False, False, level=step / SLOUCH_STEPS))
+    for mode, ink in NATIVE_INK.items():
+        for name, dot in NATIVE_DOTS.items():
+            cv2.imwrite(str(MENUBAR_ICONS / f"native_{name}_{mode}.png"), native_icon(ink, dot))
     cv2.imwrite(str(MENUBAR_ICONS / "app.png"), make_icon_image(256, C_GOOD, True, False, background=True))
 
-
-SLOUCH_STEPS = 6
 
 LOGIN_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2837,56 +2855,6 @@ class CommandInbox:
         return commands
 
 
-LIVE_ICON_PX = 44
-MAX_SWING = 27.0
-C_TARGET = bgr("8A929E")
-
-
-def plumb_icon(color_bgr, swing_deg: float, drop: float) -> np.ndarray:
-    k = 4
-    n = LIVE_ICON_PX * k
-    img = np.zeros((n, n, 4), np.uint8)
-    pivot = np.array([n / 2, 3.0 * k])
-    length = (13 - 8 * max(0.0, min(1.0, drop))) * k
-    a = math.radians(max(-MAX_SWING, min(MAX_SWING, swing_deg)))
-    axis = np.array([math.sin(a), math.cos(a)])
-    side = np.array([axis[1], -axis[0]])
-    end = pivot + axis * length
-    half, tall = 10.5 * k, 12.5 * k
-    mid = end + axis * tall
-    diamond = np.array([end, mid + side * half, end + axis * tall * 2, mid - side * half], np.int32)
-    target = (int(n / 2), int(n - 3.5 * k))
-    ink = (16, 13, 11, 200)
-    color = (int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2]), 255)
-    grey = (int(C_TARGET[0]), int(C_TARGET[1]), int(C_TARGET[2]), 255)
-    p0, p1 = (int(n / 2 - 7 * k), int(pivot[1])), (int(n / 2 + 7 * k), int(pivot[1]))
-    cv2.line(img, p0, p1, ink, int(5 * k), cv2.LINE_AA)
-    cv2.circle(img, target, int(3.2 * k), ink, int(3.6 * k), cv2.LINE_AA)
-    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), ink, int(5 * k), cv2.LINE_AA)
-    cv2.polylines(img, [diamond], True, ink, int(2.4 * k), cv2.LINE_AA)
-    cv2.line(img, p0, p1, grey, int(2.6 * k), cv2.LINE_AA)
-    cv2.circle(img, target, int(3.2 * k), grey, int(1.6 * k), cv2.LINE_AA)
-    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), color, int(2.8 * k), cv2.LINE_AA)
-    cv2.fillPoly(img, [diamond], color, cv2.LINE_AA)
-    return cv2.resize(img, (LIVE_ICON_PX, LIVE_ICON_PX), interpolation=cv2.INTER_AREA)
-
-
-def posture_swing(metrics, baseline: Optional[dict], mirror: bool) -> tuple[float, float]:
-    if metrics is None or not baseline:
-        return 0.0, 0.0
-    swing = 0.0
-    for key, gain in (("shoulder_tilt", 3.5), ("head_roll", 1.6)):
-        now, base = getattr(metrics, key, None), baseline.get(key)
-        if now is not None and base is not None and abs((now - base) * gain) > abs(swing):
-            swing = (now - base) * gain
-    swing = -swing if mirror else swing
-    drop = 0.0
-    neck, base_neck = metrics.neck_ratio, baseline.get("neck_ratio")
-    if neck is not None and base_neck:
-        drop = max(0.0, min(1.0, (base_neck - neck) / base_neck / 0.25))
-    return swing, drop
-
-
 def write_state(state: dict) -> None:
     try:
         tmp = STATE_PATH.with_suffix(".tmp")
@@ -2959,7 +2927,6 @@ class App:
         self.last_metrics_at = 0.0
         self.peek_until = 0.0
         self.metrics_log = MetricsLog(metrics_log)
-        self._live_flip = 0
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -3118,7 +3085,6 @@ class App:
             {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts" if self.using_gopro() else "GoPro screen (GoPro not in use)", "value": self.gopro.enabled, "action": "set:gopro"},
             {"col": 1, "kind": "toggle", "label": "Start at login", "value": login_enabled(), "action": "set:login"},
             {"col": 1, "kind": "toggle", "label": "Show % in menu bar", "value": cfg["menubar"]["show_pct"], "action": "set:menubar.show_pct"},
-            {"col": 1, "kind": "toggle", "label": "Live icon in menu bar", "value": cfg["menubar"].get("live_icon", True), "action": "set:menubar.live_icon"},
             {"col": 1, "kind": "toggle", "label": "Weekly summary", "value": alerts["weekly_summary"], "action": "set:alerts.weekly_summary"},
             {"col": 1, "kind": "action", "label": "Quit Plumbline", "action": "quit"},
         ]
@@ -3145,7 +3111,7 @@ class App:
             self.gopro.toggle()
         elif key == "login":
             set_login(not login_enabled())
-        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "menubar.live_icon", "alerts.weekly_summary"):
+        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary"):
             set_path(cfg, key, not get_path(cfg, key))
         elif key == "sound_style" and op.startswith("=") and op[1:] in SOUND_STYLES:
             cfg["alerts"]["sound"] = op[1:]
@@ -3638,10 +3604,8 @@ class App:
         if status in ("good", "check", "slouch") and self.baseline is None:
             tip = "Not calibrated - choose Calibrate now"
         cam = self.config["camera"]
-        live_icon = self.live_icon(status)
         write_state({
             "ts": time.time(),
-            "live_icon": live_icon,
             "pid": os.getpid(),
             "status": status,
             "label": labels[status],
@@ -3668,14 +3632,6 @@ class App:
             "week_summary": self.history.week_summary(),
             "show_pct": bool(self.config["menubar"]["show_pct"]),
         })
-
-    def live_icon(self, status: str) -> Optional[str]:
-        if status not in ("good", "check", "slouch") or self.unreliable() or not self.config["menubar"].get("live_icon", True):
-            return None
-        self._live_flip ^= 1
-        swing, drop = posture_swing(self.smoother.state, self.baseline, bool(self.config["camera"]["mirror"]))
-        target = STATE_PATH.parent / f".menubar_live_{'ab'[self._live_flip]}.png"
-        return str(target) if cv2.imwrite(str(target), plumb_icon(COLOR[self.level], swing, drop)) else None
 
     def wait_for_camera(self) -> Optional[int]:
         cam = self.config["camera"]

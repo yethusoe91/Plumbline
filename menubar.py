@@ -14,21 +14,19 @@ ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / ".state.json"
 COMMAND_PATH = ROOT / ".commands.jsonl"
 ICONS = ROOT / "menubar_icons"
-ICON_FOR = {
+DOT_FOR = {
     "good": "good",
     "check": "check",
     "slouch": "slouch",
     "calibrating": "check",
-    "recalibrate": "waiting",
-    "paused": "paused",
-    "waiting": "waiting",
-    "nocam": "waiting",
-    "noperson": "waiting",
+    "recalibrate": "recalibrate",
+    "paused": "none",
+    "waiting": "grey",
+    "nocam": "grey",
+    "noperson": "grey",
 }
 ACCESSORY_POLICY = 1
-ICON_POINTS = 15
-LIVE_POINTS = 22
-SLOUCH_STEPS = 6
+ICON_POINTS = 18
 TITLE_POINTS = 11
 STATUS_RGB = {
     "good": (0x3D, 0xDC, 0x97),
@@ -76,7 +74,7 @@ def alive(pid: int) -> bool:
 
 class PlumblineMenu(rumps.App):
     def __init__(self, parent_pid: int):
-        super().__init__("Plumbline", icon=str(ICONS / "waiting.png"), template=False, quit_button=None)
+        super().__init__("Plumbline", icon=str(ICONS / "native_grey_dark.png"), template=False, quit_button=None)
         self.parent_pid = parent_pid
         self.state: dict = {}
         self.sized = False
@@ -117,14 +115,25 @@ class PlumblineMenu(rumps.App):
             self.quit_item,
         ]
 
-    def set_icon(self, path: Path, points: float = ICON_POINTS) -> None:
+    def set_icon(self, path: Path) -> None:
         self.icon = str(path)
         if self._icon_nsimage is not None:
-            self._icon_nsimage.setSize_((points, points))
+            self._icon_nsimage.setSize_((ICON_POINTS, ICON_POINTS))
             try:
                 self._nsapp.setStatusBarIcon()
             except AttributeError:
                 pass
+
+    def dark_bar(self) -> bool:
+        try:
+            name = self._nsapp.nsstatusitem.button().effectiveAppearance().name()
+        except AttributeError:
+            return True
+        return "Dark" in str(name)
+
+    def icon_path(self, status: str) -> Path:
+        mode = "dark" if self.dark_bar() else "light"
+        return ICONS / f"native_{DOT_FOR.get(status, 'grey')}_{mode}.png"
 
     def set_title(self, text: str) -> None:
         if text == self.shown_title:
@@ -159,25 +168,16 @@ class PlumblineMenu(rumps.App):
         except (OSError, ValueError):
             return
         if time.time() - state.get("ts", 0) > 15:
-            self.set_icon(ICONS / "waiting.png")
+            self.set_icon(self.icon_path("waiting"))
             self.set_title("")
             rich(self.status_item, "Plumbline not responding", 14, 0.4)
             return
         self.state = state
         status = state.get("status", "waiting")
-        icon = ICONS / f"{ICON_FOR.get(status, 'waiting')}.png"
-        live = state.get("live_icon")
-        if live and Path(live).exists():
-            icon = Path(live)
-        elif status == "slouch":
-            limit = max(1.0, float(state.get("slouch_alert_s", 10)))
-            step = min(SLOUCH_STEPS, int(SLOUCH_STEPS * state.get("slouch_s", 0) / limit) + 1)
-            candidate = ICONS / f"slouch_{step}.png"
-            if candidate.exists():
-                icon = candidate
+        icon = self.icon_path(status)
         if str(icon) != self.icon or not self.sized:
             self.sized = True
-            self.set_icon(icon, LIVE_POINTS if ".menubar_live_" in str(icon) else ICON_POINTS)
+            self.set_icon(icon)
         pct = state.get("today_pct")
         if status == "paused":
             self.set_title("")

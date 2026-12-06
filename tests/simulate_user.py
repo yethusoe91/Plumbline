@@ -598,28 +598,14 @@ def build_scenario() -> None:
     capture("18c_figure_again", t + 44.9)
     at(t + 36.6, lambda: check(SIM.app.hud.tile_mode == "photo", "V peeks at the real camera"))
     at(t + 45.0, lambda: check(SIM.app.hud.tile_mode == "figure", "photo peek ends by itself after 8 s"))
-    at(t + 45.4, lambda: check(state().get("live_icon") and Path(state()["live_icon"]).exists(), "menu bar gets the live plumb-line icon"))
 
-    def swing_check():
-        def bob_x(img):
-            a = img[:, :, 3].astype(float)
-            return (a * np.arange(a.shape[1])[None, :]).sum() / a.sum()
-        straight = P.plumb_icon(P.C_GOOD, 0, 0)
-        right = P.plumb_icon(P.C_BAD, 20, 0)
-        lifted = P.plumb_icon(P.C_BAD, 0, 1)
-        def rows(img):
-            rgb = img[:, :, :3].astype(int)
-            bob = (img[:, :, 3] > 128) & (rgb.max(axis=2) - rgb.min(axis=2) > 60)
-            return np.nonzero(bob.any(axis=1))[0].max()
-        check(abs(bob_x(straight) - (P.LIVE_ICON_PX - 1) / 2) < 1 and bob_x(right) > bob_x(straight) + 3 and rows(lifted) < rows(straight), "plumb icon hangs straight when good, swings and lifts when off")
-        m = P.Metrics(neck_ratio=0.4, shoulder_tilt=6.0, head_roll=0.0)
-        swing, drop = P.posture_swing(m, {"neck_ratio": 0.5, "shoulder_tilt": 0.0, "head_roll": 0.0}, False)
-        check(swing > 10 and 0.75 < drop < 0.85, "swing follows shoulder tilt, lift follows neck drop")
+    def native_icon_check():
+        light = P.native_icon(P.NATIVE_INK["light"], P.C_GOOD)
+        dark = P.native_icon(P.NATIVE_INK["dark"], None)
+        dot = light[28, 28]
+        check(dot[3] > 200 and abs(int(dot[1]) - P.C_GOOD[1]) < 20 and dark[28, 28][3] == 0 and light[18, 15][0] < 60, "native icon: dark outline on light bar, colored dot in the corner, no dot when paused")
 
-    at(t + 45.5, swing_check)
-    at(t + 45.6, lambda: SIM.app.apply_setting("menubar.live_icon"))
-    at(t + 47.0, lambda: check(SIM.app.config["menubar"]["live_icon"] is False and state().get("live_icon") is None, "Live icon switch off brings back the plain icon"))
-    at(t + 47.2, lambda: SIM.app.apply_setting("menubar.live_icon"))
+    at(t + 45.5, native_icon_check)
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
     at(t + 38.0, lambda: check(state()["status"] == "recalibrate" and SIM.app.build_hud_state(P.time.monotonic(), True).level is None, "new camera: shows Recalibrate, no posture verdict"))
@@ -681,6 +667,7 @@ def menubar_checks(states: dict) -> None:
     except Exception as exc:
         SIM.check(False, f"menu bar module loads ({exc})")
         return
+    P.make_menubar_icons()
     menu = M.PlumblineMenu(0)
     M.STATE_PATH = WORK / "mb_state.json"
 
@@ -691,18 +678,15 @@ def menubar_checks(states: dict) -> None:
 
     if "02_good" in states:
         feed(states["02_good"])
-        SIM.check(".menubar_live_" in menu.icon, "menu-bar icon is the live plumb line when Good")
-        feed(dict(states["02_good"], live_icon=None))
-        SIM.check(menu.icon.endswith("good.png"), "menu-bar icon falls back to the green bob without a live icon")
+        SIM.check(Path(menu.icon).name.startswith("native_good_"), "menu-bar icon: outline bob with a green dot when Good")
         SIM.check(menu.pause30_item._menuitem.isHidden() is False and menu.resume_item._menuitem.isHidden(), "menu shows Pause, hides Resume while running")
     if "04_slouch_panel" in states:
         feed(states["04_slouch_panel"])
-        feed(dict(states["04_slouch_panel"], live_icon=None))
-        SIM.check("slouch_" in menu.icon, f"menu-bar icon fills as a gauge while slouching ({Path(menu.icon).name})")
+        SIM.check(Path(menu.icon).name.startswith("native_slouch_"), f"menu-bar icon has a red dot while slouching ({Path(menu.icon).name})")
         SIM.check(menu.status_item._menuitem.attributedTitle().string() == "Slouch", "menu header says Slouch")
     if "12_paused" in states:
         feed(states["12_paused"])
-        SIM.check(menu.icon.endswith("paused.png"), "menu-bar icon shows paused")
+        SIM.check(Path(menu.icon).name.startswith("native_none_"), "menu-bar icon has no dot while paused")
         SIM.check(menu.pause30_item._menuitem.isHidden() and not menu.resume_item._menuitem.isHidden(), "menu shows Resume, hides Pause while paused")
 
 
