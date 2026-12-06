@@ -1547,7 +1547,7 @@ class Hud:
             note = "Chime after 10 s"
         y = self.VY1 - 8
         self.text(canvas, note, x0, y, 12, C_SLOUCH_SOFT, 1)
-        self.text(canvas, "M to mute", x1, y, 12, C_SLOUCH_SOFT, 1, align="right")
+        self.text(canvas, "M to unmute" if st.sound_note == "Muted" else "M to mute", x1, y, 12, C_SLOUCH_SOFT, 1, align="right")
 
     def left_eye(self, canvas, st: HudState) -> None:
         self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_EYE_BG)
@@ -2128,6 +2128,11 @@ class App:
         self._last_weekly_check = 0.0
         self.assessment = Assessment(GOOD, "", [])
         self.level: Optional[int] = None
+        self._styled = False
+        self._nswindow = None
+        self.render_scale = 1
+        self._last_scale_check = 0.0
+        self.shown_reason: dict = {}
 
     @property
     def baseline(self) -> Optional[dict]:
@@ -2167,6 +2172,47 @@ class App:
         if not self.menubar_alive() and self._menubar_restarts < 3:
             self._menubar_restarts += 1
             self.start_menubar()
+
+    def style_window(self) -> None:
+        self._styled = True
+        if SYSTEM != "Darwin":
+            return
+        try:
+            from AppKit import NSApplication, NSColor
+
+            for window in NSApplication.sharedApplication().windows():
+                if window.title() != WINDOW:
+                    continue
+                self._nswindow = window
+                window.setStyleMask_(window.styleMask() | (1 << 15))
+                window.setTitlebarAppearsTransparent_(True)
+                window.setTitleVisibility_(1)
+                window.setMovableByWindowBackground_(True)
+                window.setBackgroundColor_(NSColor.colorWithSRGBRed_green_blue_alpha_(11 / 255, 13 / 255, 16 / 255, 1.0))
+                for button in (0, 1, 2):
+                    control = window.standardWindowButton_(button)
+                    if control is not None:
+                        control.setHidden_(True)
+                disp = self.config["display"]
+                if not self.fullscreen:
+                    window.setContentSize_((disp["width"], disp["height"]))
+        except Exception as exc:
+            print(f"[display] window styling failed: {exc}", file=sys.stderr)
+        self.match_screen_scale()
+
+    def match_screen_scale(self) -> None:
+        window = self._nswindow
+        if window is None:
+            return
+        try:
+            scale = max(1, min(2, int(round(float(window.backingScaleFactor())))))
+        except Exception:
+            return
+        if scale == self.render_scale:
+            return
+        self.render_scale = scale
+        disp, cam = self.config["display"], self.config["camera"]
+        self.hud = Hud(disp["width"] * scale, disp["height"] * scale, cam["mirror"], disp["video_fit"])
 
     def set_dock_icon(self) -> None:
         if SYSTEM != "Darwin":
@@ -2233,9 +2279,11 @@ class App:
         if self.fullscreen:
             cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
         self.window_open = True
+        self._styled = False
         self.set_dock_icon()
 
     def close_window(self) -> None:
+        self._nswindow = None
         if self.window_open:
             cv2.destroyAllWindows()
             for _ in range(5):
@@ -2491,7 +2539,7 @@ class App:
             "check": "Check",
             "slouch": "Slouch",
         }
-        tip = self.assessment.reason if status in ("good", "check", "slouch") else ""
+        tip = self.current_tip() if status in ("good", "check", "slouch") else ""
         if status in ("good", "check", "slouch") and self.baseline is None:
             tip = "Not calibrated - choose Calibrate now"
         cam = self.config["camera"]
@@ -2549,6 +2597,10 @@ class App:
             self.watch_menubar(now)
             time.sleep(0.5)
 
+    def current_tip(self) -> str:
+        shown = self.shown_reason.get(self.level)
+        return shown.reason if shown is not None else self.assessment.reason
+
     def build_hud_state(self, now: float, camera_ok: bool) -> HudState:
         alerts = self.config["alerts"]
         today = self.history.today()
@@ -2557,9 +2609,9 @@ class App:
         baseline = self.baseline or {}
         return HudState(
             level=self.level,
-            tip=self.assessment.reason,
-            sub_tip=self.assessment.sub_tip,
-            issue=self.assessment.issue,
+            tip=self.current_tip(),
+            sub_tip=self.shown_reason.get(self.level, self.assessment).sub_tip,
+            issue=self.shown_reason.get(self.level, self.assessment).issue,
             neck_change=self.assessment.neck_change,
             slouch_s=self.session.slouch_seconds(now),
             slouch_alerting=self.session.slouch_alerting(now),
@@ -2661,6 +2713,7 @@ class App:
                         self.level = self.status.update(None, loop_start)
                     else:
                         self.assessment = assess(metrics, self.baseline, self.config["posture"], self.view)
+                        self.shown_reason[self.assessment.level] = self.assessment
                         self.level = self.status.update(self.assessment.level, loop_start)
                     fps_n += 1
             if self.paused:
@@ -2702,6 +2755,11 @@ class App:
             if self.window_open:
                 state = self.build_hud_state(now, camera_ok)
                 cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, state, self.min_vis, now))
+                if not self._styled:
+                    self.style_window()
+                elif now - self._last_scale_check > 2.0:
+                    self._last_scale_check = now
+                    self.match_screen_scale()
                 wait_ms = max(1, int((budget - (time.monotonic() - loop_start)) * 1000))
                 if not self.handle_key(cv2.waitKey(wait_ms)):
                     result = "quit"
