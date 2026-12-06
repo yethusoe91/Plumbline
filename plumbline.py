@@ -57,8 +57,8 @@ DEFAULT_CONFIG = {
         "require_external": True,
         "ignore_words": ["facetime", "built-in", "desk view", "iphone"],
         "poll_s": 5,
-        "width": 1280,
-        "height": 720,
+        "width": None,
+        "height": None,
         "mirror": True,
         "max_scan": 6,
     },
@@ -246,13 +246,14 @@ def quiet_opencv_logs() -> None:
         pass
 
 
-def open_capture(index: int, width: int, height: int) -> Optional[cv2.VideoCapture]:
+def open_capture(index: int, width: Optional[int], height: Optional[int]) -> Optional[cv2.VideoCapture]:
     cap = cv2.VideoCapture(index, capture_backend())
     if not cap.isOpened():
         cap.release()
         return None
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if width and height:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
 
@@ -353,11 +354,9 @@ def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[in
 
 
 class FrameGrabber:
-    def __init__(self, index: int, width: int, height: int):
+    def __init__(self, index: int, width: Optional[int], height: Optional[int]):
         self.index = index
-        self.cap = open_capture(index, width, height)
-        if self.cap is None:
-            raise RuntimeError(f"cannot open camera {index}")
+        self._size = (width, height)
         self._lock = threading.Lock()
         self._frame: Optional[np.ndarray] = None
         self._frame_id = 0
@@ -367,15 +366,26 @@ class FrameGrabber:
         self._thread.start()
 
     def _run(self) -> None:
-        while self._running:
-            ok, frame = self.cap.read()
-            if not ok or frame is None:
-                time.sleep(0.05)
-                continue
-            with self._lock:
-                self._frame = frame
-                self._frame_id += 1
-                self._frame_time = time.monotonic()
+        cap = open_capture(self.index, *self._size)
+        if cap is None:
+            print(f"[camera] cannot open camera {self.index}", file=sys.stderr, flush=True)
+            return
+        announced = False
+        try:
+            while self._running:
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    time.sleep(0.05)
+                    continue
+                if not announced:
+                    print(f"[camera] streaming {frame.shape[1]}x{frame.shape[0]} from index {self.index}", flush=True)
+                    announced = True
+                with self._lock:
+                    self._frame = frame
+                    self._frame_id += 1
+                    self._frame_time = time.monotonic()
+        finally:
+            cap.release()
 
     def latest(self) -> tuple[int, Optional[np.ndarray], float]:
         with self._lock:
@@ -384,7 +394,6 @@ class FrameGrabber:
     def stop(self) -> None:
         self._running = False
         self._thread.join(timeout=1.0)
-        self.cap.release()
 
 
 @contextmanager
@@ -1182,12 +1191,8 @@ class App:
         self.release_camera()
         cam = self.config["camera"]
         self.camera_index = index
-        try:
-            self.grabber = FrameGrabber(index, cam["width"], cam["height"])
-            return True
-        except RuntimeError as exc:
-            print(f"[camera] {exc}", file=sys.stderr)
-            return False
+        self.grabber = FrameGrabber(index, cam["width"], cam["height"])
+        return True
 
     def next_camera(self) -> None:
         cam = self.config["camera"]
@@ -1424,7 +1429,7 @@ class App:
                     if self.camera_gone():
                         result = "lost"
                         break
-                if stalled > 3.0 and loop_start - last_reopen > 3.0 and self.camera_index is not None:
+                if stalled > 8.0 and loop_start - last_reopen > 8.0 and self.camera_index is not None:
                     last_reopen = loop_start
                     self.open_camera(self.camera_index)
 
