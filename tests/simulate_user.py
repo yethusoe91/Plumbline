@@ -746,6 +746,16 @@ def main() -> None:
     fired = w.due(1500, 1500)
     w.update(P.Metrics(mid_x=0.56, ear_y=0.4, shoulder_y=0.7), 1510)
     SIM.check(fired and not w.due(1520, 1500), "still 25 min fires once, a real move resets it")
+    import tempfile, datetime as _dt
+    h = P.History(Path(tempfile.mkdtemp()) / "h.json")
+    for back in (1, 2, 3):
+        h.days[(_dt.date.today() - _dt.timedelta(days=back)).isoformat()] = {"good_s": 900, "warn_s": 100, "bad_s": 0}
+    well = h.doing_well()
+    h.days[(_dt.date.today() - _dt.timedelta(days=2)).isoformat()]["bad_s"] = 900
+    SIM.check(well and not h.doing_well(), "chimes fade only after 3 days at 80%+")
+    h.add_time(P.WARN, 30, "neck")
+    h.add_time(P.WARN, 30, "shoulders")
+    SIM.check(h.today()["bent_s"] == 30, "head-down minutes count neck, not shoulders")
     cam = copy.deepcopy(cfg["camera"])
     phone_names = {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera", 2: "Yethu's iPhone Camera"}
     SIM.check(P.resolve_camera(cam, 6, phone_names) == 2, "Auto picks the iPhone (not Desk View, not FaceTime) when no GoPro")

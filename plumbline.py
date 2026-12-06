@@ -107,6 +107,7 @@ DEFAULT_CONFIG = {
         "auto_pause_on_lock": True,
         "eye_break_min": 20,
         "still_min": 25,
+        "fade": True,
         "eye_break_s": 20,
         "streak_toast_min": 20,
         "mute_during_calls": True,
@@ -667,6 +668,10 @@ GUESS_WIDTH = 0.85
 TURNED_WIDTH = 0.6
 STRIP_MIN_SLOTS = 12
 STILL_MOVE = 0.04
+BENT_ISSUES = ("neck", "phone", "forward_head")
+FADE_DAYS = 3
+FADE_PCT = 80.0
+FADE_FACTOR = 2.0
 RELEASE = 0.8
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
@@ -944,7 +949,7 @@ def slot_index(moment: dt.datetime) -> int:
 
 
 class History:
-    FIELDS = ("good_s", "warn_s", "bad_s", "slouch_alerts", "breaks", "eye_breaks", "best_streak_s")
+    FIELDS = ("good_s", "warn_s", "bad_s", "slouch_alerts", "breaks", "eye_breaks", "best_streak_s", "bent_s")
     LEVEL_KEYS = {GOOD: "good_s", WARN: "warn_s", BAD: "bad_s"}
 
     def __init__(self, path: Path):
@@ -977,6 +982,8 @@ class History:
         slot[level] += seconds
         if level in (WARN, BAD) and issue:
             day["issues"][issue] = day["issues"].get(issue, 0.0) + seconds
+        if level in (WARN, BAD) and issue in BENT_ISSUES:
+            day["bent_s"] += seconds
         if level == BAD:
             hour = str(now.hour)
             day["bad_hours"][hour] = day["bad_hours"].get(hour, 0.0) + seconds
@@ -1012,6 +1019,10 @@ class History:
             slot = self.day_record(moment.date()).get("slots", {}).get(str(slot_index(moment)), [0.0, 0.0, 0.0])
             out.append((float(slot[0]), float(slot[1]), float(slot[2])))
         return out
+
+    def doing_well(self, days: int = FADE_DAYS) -> bool:
+        past = self.last_days(days + 1)[:-1]
+        return all(pct is not None and pct >= FADE_PCT for _, pct in past)
 
     def top_issue(self, days: int = 1) -> Optional[tuple[str, Optional[int]]]:
         issues: dict[str, float] = {}
@@ -1061,6 +1072,7 @@ class Session:
     def __init__(self, alerts: dict, history: History):
         self.cfg = alerts
         self.history = history
+        self.fade = 1.0
         self.reset(time.monotonic())
 
     def reset(self, now: float) -> None:
@@ -1138,7 +1150,7 @@ class Session:
         return 0.0 if self.sit_start is None else now - self.sit_start
 
     def alert_after(self) -> float:
-        base = float(self.cfg["slouch_alert_s"])
+        base = float(self.cfg["slouch_alert_s"]) * self.fade
         return base * PHONE_ALERT_FACTOR if self.bad_issue == "phone" else base
 
     def slouch_alerting(self, now: float) -> bool:
@@ -1147,15 +1159,18 @@ class Session:
     def break_due(self, now: float) -> bool:
         return self.sitting_seconds(now) >= self.cfg["break_after_min"] * 60
 
+    def repeat_s(self) -> float:
+        return float(self.cfg["repeat_s"]) * self.fade
+
     def next_slouch_chime(self, now: float) -> Optional[float]:
         if self._last_slouch_alert is None:
             return None
-        return max(0.0, self.cfg["repeat_s"] - (now - self._last_slouch_alert))
+        return max(0.0, self.repeat_s() - (now - self._last_slouch_alert))
 
     def take_slouch_alert(self, now: float) -> bool:
         if not self.slouch_alerting(now) or self._last_bad is None or now - self._last_bad > 0.3:
             return False
-        if self._last_slouch_alert is None or now - self._last_slouch_alert >= self.cfg["repeat_s"]:
+        if self._last_slouch_alert is None or now - self._last_slouch_alert >= self.repeat_s():
             self._last_slouch_alert = now
             return True
         return False
@@ -2304,6 +2319,7 @@ class Hud:
         elif mode == "eye":
             bg, badge, label, color = C_EYE_BG, None, "Look far away", C_EYE
             tip = "Find something 6 m / 20 ft away and relax your eyes."
+            sub, sub_color = "Blink slowly a few times.", C_DIM
         elif st.calibrating_left is not None:
             badge, label, color = None, "Hold still", C_EYE
             tip = "Sit upright and stay still"
@@ -2404,8 +2420,10 @@ class Hud:
         if st.top_issue:
             issue, hour = st.top_issue
             self.text(canvas, ISSUE_NAMES[issue], b0 + 14, y0 + 52, 17, C_TEXT, 3, max_w=w - 28)
-            if hour is not None:
-                self.text(canvas, f"mostly around {hour:02d}:00", b0 + 14, y1 - 14, 12, C_DIM, 1, max_w=w - 28)
+            bent = int(float(st.today.get("bent_s", 0)) // 60)
+            parts = ([f"{bent} min head down"] if bent else []) + ([f"~{hour:02d}:00"] if hour is not None else [])
+            if parts:
+                self.text(canvas, f" {DOT} ".join(parts), b0 + 14, y1 - 14, 12, C_DIM, 1, max_w=w - 28)
         else:
             self.text(canvas, "Nothing yet", b0 + 14, y0 + 52, 17, C_DIM, 3)
         c0 = b1 + gap
@@ -3061,6 +3079,7 @@ class App:
         self.pose = PoseDetector(proc["model"], proc["inference_width"])
         self.smoother = MetricSmoother(proc["smoothing"])
         self.status = StatusFilter(config["posture"]["status_hold_s"])
+        self._fade_checked = -1e9
         self.still = StillWatch(float(config["alerts"]["away_reset_s"]))
         self.history = History(HISTORY_PATH)
         self.session = Session(config["alerts"], self.history)
@@ -3242,7 +3261,7 @@ class App:
                 continue
             camera_options.append((str(index), camera_label(name), not cam["auto_select"] and cam["index"] == index))
         rows += [
-            {"col": 1, "kind": "header", "label": "POSTURE"},
+            {"col": 1, "kind": "header", "label": "POSTURE AND SOUND"},
             {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
              "options": [(k, k.capitalize(), k == level) for k in ("low", "normal", "high")]},
         ]
@@ -3251,9 +3270,9 @@ class App:
         rows += [
             {"col": 1, "kind": "segment", "label": "Camera tile", "action": "set:camera_view",
              "options": [(k, k.capitalize(), k == cfg["display"].get("camera_view", "figure")) for k in ("figure", "photo")]},
-            {"col": 1, "kind": "header", "label": "SOUND"},
             {"col": 1, "kind": "segment", "label": "Alert sound", "action": "set:sound_style",
              "options": [(k, v[0], k == self.alerter.style) for k, v in SOUND_STYLES.items()]},
+            {"col": 1, "kind": "toggle", "label": "Fewer chimes when doing well", "value": alerts.get("fade", True), "action": "set:alerts.fade"},
             {"col": 1, "kind": "header", "label": "GOPRO AND APP"},
             {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts" if self.using_gopro() else "GoPro screen (GoPro not in use)", "value": self.gopro.enabled, "action": "set:gopro"},
             {"col": 1, "kind": "toggle", "label": "Start at login", "value": login_enabled(), "action": "set:login"},
@@ -3284,7 +3303,7 @@ class App:
             self.gopro.toggle()
         elif key == "login":
             set_login(not login_enabled())
-        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary"):
+        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary", "alerts.fade"):
             set_path(cfg, key, not get_path(cfg, key))
         elif key == "sound_style" and op.startswith("=") and op[1:] in SOUND_STYLES:
             cfg["alerts"]["sound"] = op[1:]
@@ -3748,6 +3767,9 @@ class App:
 
     def run_alerts(self, now: float, reason: str) -> None:
         alerts = self.config["alerts"]
+        if now - self._fade_checked > 60:
+            self._fade_checked = now
+            self.session.fade = FADE_FACTOR if alerts.get("fade", True) and self.history.doing_well() else 1.0
         if self.session.take_slouch_alert(now):
             self.history.bump("slouch_alerts")
             self.alerter.chime("slouch")
@@ -3757,7 +3779,7 @@ class App:
             self.alerter.chime("break")
             if alerts["notify_on_break"]:
                 minutes = int(self.session.sitting_seconds(now) // 60)
-                self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and stretch")
+                self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and move for 2 min")
         if self.still.due(now, float(alerts.get("still_min", 0)) * 60) and not self.unreliable():
             self.alerter.chime("break")
             self.show_toast(f"Still for {int(float(alerts['still_min']))} min - shift or roll your shoulders", 6.0)
