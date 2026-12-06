@@ -2231,6 +2231,8 @@ class Hud:
             if st.edge:
                 sub, sub_color = EDGE_TIP, C_DIM
             right_label, right_value = "CALIBRATING", str(math.ceil(st.calibrating_left))
+            if st.calibrating_left <= 0:
+                tip, right_value = "Waiting to see your shoulders", "..."
         elif not st.calibrated:
             badge, label, color = None, "Set up", C_NEUTRAL
             tip = "Sit upright, then press Calibrate"
@@ -3783,7 +3785,7 @@ class App:
             sound_on=silence is None,
             front_screen=self.gopro.enabled,
             calibrated=self.baseline is not None,
-            calibrating_left=None if self.calib_until is None else max(0.0, self.calib_until - now),
+            calibrating_left=None if self.calib_until is None else max(0.0, self.calib_started + float(self.config["calibration"]["seconds"]) - now),
             toast=self.toast,
             camera_name=self.cameras.get(self.camera_index, f"Camera {self.camera_index}") if self.camera_index is not None else "Camera",
             camera_ok=camera_ok,
@@ -3906,7 +3908,8 @@ class App:
                         self.level = self.status.update(self.assessment.level, loop_start)
                         if self.calib_until is None:
                             self.mover.update(metrics, self.baseline, self.level, loop_start)
-                    self.metrics_log.write(loop_start, self.level, self.assessment.issue if self.level in (WARN, BAD) else None, self.unreliable(), self.framing, raw_metrics)
+                    shown = self.shown_reason.get(self.level, self.assessment)
+                    self.metrics_log.write(loop_start, self.level, shown.issue if self.level in (WARN, BAD) else None, self.unreliable(), self.framing, raw_metrics)
                     fps_n += 1
             if self.paused or not camera_ok:
                 self.framing, self.framing_since = None, None
