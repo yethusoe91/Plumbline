@@ -25,6 +25,7 @@ ICON_FOR = {
     "noperson": "waiting",
 }
 ACCESSORY_POLICY = 1
+ICON_POINTS = 15
 
 
 def fmt(seconds: float) -> str:
@@ -54,6 +55,7 @@ class PlumblineMenu(rumps.App):
         super().__init__("Plumbline", icon=str(ICONS / "waiting.png"), template=False, quit_button=None)
         self.parent_pid = parent_pid
         self.state: dict = {}
+        self.sized = False
         self.camera_signature: tuple = ()
         self.status_item = rumps.MenuItem("Starting...")
         self.detail_item = rumps.MenuItem("")
@@ -108,6 +110,15 @@ class PlumblineMenu(rumps.App):
         ]
         self.camera_header.set_callback(None)
 
+    def set_icon(self, path: Path) -> None:
+        self.icon = str(path)
+        if self._icon_nsimage is not None:
+            self._icon_nsimage.setSize_((ICON_POINTS, ICON_POINTS))
+            try:
+                self._nsapp.setStatusBarIcon()
+            except AttributeError:
+                pass
+
     def quit(self, _) -> None:
         send("quit")
         rumps.quit_application()
@@ -123,15 +134,16 @@ class PlumblineMenu(rumps.App):
         except (OSError, ValueError):
             return
         if time.time() - state.get("ts", 0) > 15:
-            self.icon = str(ICONS / "waiting.png")
+            self.set_icon(ICONS / "waiting.png")
             self.title = ""
             self.status_item.title = "Plumbline not responding"
             return
         self.state = state
         status = state.get("status", "waiting")
         icon = ICONS / f"{ICON_FOR.get(status, 'waiting')}.png"
-        if str(icon) != self.icon:
-            self.icon = str(icon)
+        if str(icon) != self.icon or not self.sized:
+            self.sized = True
+            self.set_icon(icon)
         pct = state.get("today_pct")
         if status == "slouch" and state.get("slouch_s", 0) > 0:
             self.title = " " + fmt(state["slouch_s"])
