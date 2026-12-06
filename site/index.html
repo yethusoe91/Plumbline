@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Plumbline · Posture coach for your desk</title>
+  <meta name="description" content="Plumbline watches your sitting posture through any webcam and chimes when you slouch, with the fix. Runs on your computer. macOS and Ubuntu.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='1' y='1' width='26' height='26' rx='7' fill='%23182026'/%3E%3Cline x1='14' y1='5' x2='14' y2='15' stroke='%23ebebeb' stroke-width='1.6'/%3E%3Ccircle cx='14' cy='5' r='1.4' fill='%23ebebeb'/%3E%3Cpath d='M14 23.5 10.4 17.4 14 15.6 17.6 17.4Z' fill='%233DDC97'/%3E%3C/svg%3E">
+  <script src="app.js" defer></script>
+  <style>
+    :root {
+      --bg: #ffffff; --bg-2: #f4f7f6; --panel: #ffffff;
+      --ink: #0f1714; --ink-2: #4a5752; --ink-3: #6b7873;
+      --line: #e2e8e5; --line-2: #d0d9d5;
+      --brand: #11845a; --brand-soft: rgb(17 132 90 / 10%);
+      --good: #17955f; --good-bg: rgb(23 149 95 / 10%);
+      --check: #c27a0a; --check-bg: rgb(194 122 10 / 12%);
+      --bad: #c9392c; --bad-bg: rgb(201 57 44 / 9%);
+      --ghost: #5b8db8;
+      --btn: #0f1714; --on-btn: #ffffff;
+      --shadow: 0 1px 2px rgb(15 23 20 / 6%), 0 24px 60px -28px rgb(15 23 20 / 30%);
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0d10; --bg-2: #111418; --panel: #14171c; --ink: #f2f4f7; --ink-2: #a3acb9; --ink-3: #7d8794;
+        --line: #20252c; --line-2: #2c323b; --brand: #3ddc97; --brand-soft: rgb(61 220 151 / 12%);
+        --good: #3ddc97; --good-bg: rgb(61 220 151 / 12%); --check: #ffb547; --check-bg: rgb(255 181 71 / 14%);
+        --bad: #ff6b5e; --bad-bg: rgb(255 107 94 / 13%); --ghost: #7cc4ff;
+        --btn: #f2f4f7; --on-btn: #0b0d10;
+        --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 24px 60px -28px rgb(0 0 0 / 80%);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+    img { display: block; max-width: 100%; height: auto; }
+    a { color: inherit; }
+    button { font: inherit; color: inherit; }
+    code { font-family: var(--mono); font-size: 0.9em; }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 16px; }
+    @media (min-width: 760px) { .wrap { padding: 0 32px; } }
+    :focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; border-radius: 6px; }
+
+    .nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: saturate(150%) blur(12px); border-bottom: 1px solid var(--line); }
+    .nav .wrap { height: 60px; display: flex; align-items: center; gap: 20px; }
+    .mark { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 700; font-size: 17px; }
+    .mark svg { width: 26px; height: 26px; }
+    .nav nav { margin-left: auto; display: flex; gap: 2px; align-items: center; }
+    .nav nav a { text-decoration: none; font-size: 14.5px; color: var(--ink-2); padding: 8px 12px; border-radius: 8px; }
+    .nav nav a:hover { color: var(--ink); background: var(--bg-2); }
+    @media (max-width: 640px) { .nav nav a:not(.btn) { display: none; } }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 46px; padding: 0 20px; border-radius: 10px; font-weight: 600; font-size: 15px; text-decoration: none; white-space: nowrap; border: 0; cursor: pointer; }
+    .btn.solid { background: var(--btn); color: var(--on-btn); }
+    .btn.ghost { border: 1px solid var(--line-2); background: transparent; }
+    .btn.ghost:hover { background: var(--bg-2); }
+    .nav nav .btn { min-height: 38px; padding: 0 16px; font-size: 14px; color: var(--on-btn); margin-left: 6px; }
+    .btn svg { width: 17px; height: 17px; flex: none; }
+
+    .hero { padding: 76px 0 0; text-align: center; background: linear-gradient(180deg, var(--bg-2), var(--bg) 75%); }
+    h1 { font-size: clamp(40px, 6.8vw, 78px); line-height: 1.0; letter-spacing: -0.045em; font-weight: 770; margin: 0 auto 18px; max-width: 13ch; }
+    h1 span { color: var(--brand); }
+    .lede { font-size: clamp(17px, 2vw, 20px); color: var(--ink-2); margin: 0 auto 28px; max-width: 46ch; }
+    .cta { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+    .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; list-style: none; margin: 22px 0 0; padding: 0; }
+    .pills li { font: 500 12.5px var(--mono); color: var(--ink-2); padding: 4px 10px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel); }
+    .stage { position: relative; margin: 52px auto 0; max-width: 1100px; }
+    .stage .frame { border-radius: 14px 14px 0 0; overflow: hidden; border: 1px solid var(--line-2); border-bottom: 0; box-shadow: var(--shadow); background: #0b0d10; }
+    .spot { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; background: #3ddc97; color: #062417; font: 700 13px var(--mono); box-shadow: 0 0 0 4px rgb(61 220 151 / 25%); }
+    .spot::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 2px solid #3ddc97; opacity: 0; animation: ping 2.4s ease-out infinite; }
+    @keyframes ping { 0% { transform: scale(0.7); opacity: 0.9; } 100% { transform: scale(1.5); opacity: 0; } }
+    .spot .tip { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 250px; padding: 10px 12px; border-radius: 10px; background: var(--ink); color: var(--bg); font: 500 13.5px/1.45 var(--sans); text-align: left; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+    .spot.right .tip { left: auto; right: -6px; transform: none; }
+    .spot.up .tip { top: auto; bottom: 40px; }
+    .spot[aria-expanded="true"] .tip, .spot:hover .tip { opacity: 1; }
+    .spot[aria-expanded="true"] { z-index: 3; }
+    @media (max-width: 700px) { .spot { width: 22px; height: 22px; margin: -11px 0 0 -11px; font-size: 11px; } }
+
+    section { padding: 96px 0; }
+    .head { max-width: 640px; margin: 0 auto 40px; text-align: center; }
+    .label { display: block; font: 600 12.5px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--brand); margin-bottom: 10px; }
+    h2 { font-size: clamp(30px, 4.2vw, 46px); line-height: 1.05; letter-spacing: -0.035em; margin: 0 0 10px; font-weight: 750; }
+    .head p { margin: 0; font-size: 17.5px; color: var(--ink-2); }
+
+    .tester { border: 1px solid var(--line-2); border-radius: 18px; background: var(--panel); box-shadow: var(--shadow); overflow: hidden; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 18px 20px; border-bottom: 1px solid var(--line); align-items: center; }
+    .chips span { font: 600 12px var(--mono); color: var(--ink-3); margin-right: 4px; }
+    .chip { font: 500 13.5px var(--sans); padding: 8px 14px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--bg-2); cursor: pointer; min-height: 40px; }
+    .chip:hover { border-color: var(--ink-3); }
+    .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+    .sim { display: grid; grid-template-columns: 1fr; }
+    @media (min-width: 820px) { .sim { grid-template-columns: 1.1fr 0.9fr; } }
+    .scene { background: #0e1116; display: flex; align-items: center; justify-content: center; padding: 12px; }
+    .scene svg { width: 100%; max-width: 460px; height: auto; }
+    .grid line { stroke: #1b2129; stroke-width: 1; }
+    .ghost { fill: none; stroke: #4f7fa8; stroke-width: 3; stroke-dasharray: 7 7; }
+    .live { --c: #3ddc97; }
+    .live .stroke { fill: none; stroke: var(--c); stroke-width: 9; stroke-linecap: round; transition: stroke 0.35s; }
+    .live .face { fill: color-mix(in srgb, var(--c) 14%, #0e1116); stroke: var(--c); stroke-width: 9; transition: stroke 0.35s, fill 0.35s; }
+    .live .dot { fill: var(--c); transition: fill 0.35s; }
+    .live .ear { fill: #0e1116; stroke: var(--c); stroke-width: 4; transition: stroke 0.35s; }
+    .live g, .live line { transition: transform 0.6s cubic-bezier(.3,.7,.2,1); transform-box: view-box; }
+    #body { transform-origin: 200px 215px; }
+    #head { transform-origin: 200px 112px; }
+    #shoulders { transform-origin: 200px 215px; }
+    #neck { transform-origin: 200px 215px; }
+    .verdict { padding: 28px; display: grid; gap: 14px; align-content: center; border-top: 1px solid var(--line); }
+    @media (min-width: 820px) { .verdict { border-top: 0; border-left: 1px solid var(--line); } }
+    .v-chip { justify-self: start; font: 700 12px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; padding: 5px 10px; border-radius: 6px; }
+    .v-tip { font-size: clamp(24px, 3vw, 32px); font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; margin: 0; }
+    .v-sub { margin: 0; color: var(--ink-2); font-size: 16px; }
+    .v-when { margin: 0; font: 500 13.5px var(--mono); color: var(--ink-3); }
+    .verdict.good .v-chip { color: var(--good); background: var(--good-bg); } .verdict.good .v-tip { color: var(--good); }
+    .verdict.check .v-chip { color: var(--check); background: var(--check-bg); } .verdict.check .v-tip { color: var(--check); }
+    .verdict.bad .v-chip { color: var(--bad); background: var(--bad-bg); } .verdict.bad .v-tip { color: var(--bad); }
+    .note { text-align: center; margin: 16px 0 0; font-size: 14px; color: var(--ink-3); }
+
+    .features { background: var(--bg-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .split { display: grid; gap: 32px; align-items: center; grid-template-columns: 1fr; margin-bottom: 64px; }
+    @media (min-width: 900px) { .split { grid-template-columns: 0.75fr 1.25fr; } .split.flip { grid-template-columns: 1.25fr 0.75fr; } .split.flip > :first-child { order: 2; } }
+    .split h3 { font-size: clamp(24px, 2.8vw, 30px); letter-spacing: -0.025em; line-height: 1.1; margin: 0 0 10px; }
+    .split p { margin: 0 0 12px; color: var(--ink-2); font-size: 16.5px; }
+    .split ul { margin: 0; padding-left: 18px; color: var(--ink-2); }
+    .split li { margin: 4px 0; }
+    .shot { border-radius: 14px; overflow: hidden; border: 1px solid var(--line-2); box-shadow: var(--shadow); background: #0b0d10; }
+    .more { display: grid; gap: 12px; grid-template-columns: repeat(2, 1fr); }
+    @media (min-width: 860px) { .more { grid-template-columns: repeat(4, 1fr); } }
+    .more div { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); font-weight: 600; font-size: 15px; line-height: 1.3; }
+    .more svg { flex: none; width: 36px; height: 36px; padding: 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); }
+
+    .privacy .cards { display: grid; gap: 16px; grid-template-columns: 1fr; }
+    @media (min-width: 820px) { .privacy .cards { grid-template-columns: repeat(3, 1fr); } }
+    .privacy .cards div { padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+    .privacy h3 { margin: 0 0 6px; font-size: 18px; letter-spacing: -0.01em; }
+    .privacy p { margin: 0; color: var(--ink-2); font-size: 15.5px; }
+
+    .download { text-align: center; padding-top: 0; }
+    .download .box { border-radius: 24px; padding: 64px 24px; background: radial-gradient(600px 260px at 50% 0%, var(--brand-soft), transparent 70%), var(--bg-2); border: 1px solid var(--line); }
+    .download .fine { margin: 14px 0 0; font-size: 13.5px; color: var(--ink-3); }
+    .download .fine:first-of-type { margin-top: 22px; }
+    footer { border-top: 1px solid var(--line); padding: 24px 0 36px; font-size: 14px; color: var(--ink-3); }
+    footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; }
+
+    @media (prefers-reduced-motion: reduce) { .spot::after { animation: none; } .live g, .live line { transition: none; } html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap">
+      <a class="mark" href="#top"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#182026"/><line x1="14" y1="5" x2="14" y2="15" stroke="#ebebeb" stroke-width="1.6"/><circle cx="14" cy="5" r="1.4" fill="#ebebeb"/><path d="M14 23.5 10.4 17.4 14 15.6 17.6 17.4Z" fill="#3DDC97"/></svg>Plumbline</a>
+      <nav aria-label="Sections">
+        <a href="#try">Try it</a>
+        <a href="#features">Features</a>
+        <a href="#privacy">Privacy</a>
+        <a class="btn solid" href="#download">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <div class="hero">
+      <div class="wrap">
+        <h1>Sit up <span>before</span> it hurts.</h1>
+        <p class="lede">A posture coach for your desk. It watches through your webcam and chimes when you slouch, with the fix, not a scolding.</p>
+        <div class="cta">
+          <a class="btn solid" href="#download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Download free</a>
+          <a class="btn ghost" href="#try">Try it here</a>
+        </div>
+        <ul class="pills" aria-label="Works with"><li>macOS</li><li>Ubuntu</li><li>Any webcam</li><li>Open source</li></ul>
+        <div class="stage">
+          <div class="frame"><img src="img/dashboard.png" width="2048" height="1200" alt="Plumbline dashboard: status Good, nice and upright, a 22-minute good streak, 78% good posture today, a 7-day chart, today's desk time coloured by posture, and the live figure lined up with its ghost."></div>
+          <button class="spot" style="left:24%;top:17%" aria-expanded="false" aria-label="Status">1<span class="tip" role="tooltip">Your status in plain words: Good, Check or Slouch, with what to do about it.</span></button>
+          <button class="spot right" style="left:93%;top:14%" aria-expanded="false" aria-label="Figure view">2<span class="tip" role="tooltip">A simple figure over a dashed "ghost" of your best posture. No face, no room on screen.</span></button>
+          <button class="spot right" style="left:87%;top:58.5%" aria-expanded="false" aria-label="Right now">3<span class="tip" role="tooltip">Each check is compared with your own calibrated posture, not a textbook average.</span></button>
+          <button class="spot up" style="left:47%;top:55.5%" aria-expanded="false" aria-label="Today at desk">4<span class="tip" role="tooltip">Every 5 minutes at your desk, coloured by posture. Breaks show as gaps.</span></button>
+        </div>
+      </div>
+    </div>
+
+    <section id="try">
+      <div class="wrap">
+        <div class="head">
+          <span class="label">Try it</span>
+          <h2>Pick a posture. See what Plumbline says.</h2>
+          <p>The green figure is you. The dashed one is your ghost, saved when you calibrate.</p>
+        </div>
+        <div class="tester">
+          <div class="chips" role="group" aria-label="Postures">
+            <span>SIT:</span>
+            <button class="chip" data-pose="upright" aria-pressed="false">Upright</button>
+            <button class="chip" data-pose="neck" aria-pressed="true">Head down</button>
+            <button class="chip" data-pose="phone" aria-pressed="false">Looking at phone</button>
+            <button class="chip" data-pose="lean" aria-pressed="false">Leaning in</button>
+            <button class="chip" data-pose="shoulders" aria-pressed="false">One shoulder low</button>
+            <button class="chip" data-pose="tilt" aria-pressed="false">Head tilted</button>
+          </div>
+          <div class="sim">
+            <div class="scene">
+              <svg viewBox="0 0 400 300" role="img" aria-label="Figure view: a head, neck and shoulder bar compared with a dashed ghost outline.">
+                <g class="grid"><line x1="0" y1="60" x2="400" y2="60"/><line x1="0" y1="120" x2="400" y2="120"/><line x1="0" y1="180" x2="400" y2="180"/><line x1="0" y1="240" x2="400" y2="240"/><line x1="80" y1="0" x2="80" y2="300"/><line x1="160" y1="0" x2="160" y2="300"/><line x1="240" y1="0" x2="240" y2="300"/><line x1="320" y1="0" x2="320" y2="300"/></g>
+                <g class="ghost"><circle cx="200" cy="112" r="44"/><line x1="200" y1="156" x2="200" y2="215"/><line x1="100" y1="215" x2="300" y2="215"/></g>
+                <g id="live" class="live" style="--c:#ff6b5e">
+                  <g id="body" style="transform:none">
+                    <line id="neck" class="stroke" x1="200" y1="156" x2="200" y2="215" style="transform:scaleY(0.3)"/>
+                    <g id="shoulders" style="transform:none"><line class="stroke" x1="100" y1="215" x2="300" y2="215"/><circle class="dot" cx="100" cy="215" r="9"/><circle class="dot" cx="300" cy="215" r="9"/></g>
+                    <g id="head" style="transform:translateY(40px) scale(1.04)"><circle class="face" cx="200" cy="112" r="44"/><circle class="ear" cx="156" cy="112" r="7"/><circle class="ear" cx="244" cy="112" r="7"/><circle class="dot" cx="200" cy="112" r="6"/></g>
+                  </g>
+                </g>
+              </svg>
+            </div>
+            <div id="verdict" class="verdict bad" aria-live="polite">
+              <span class="v-chip">Slouch</span>
+              <p class="v-tip">Chin back, lift your head</p>
+              <p class="v-sub">Ears over shoulders, then hold for 3 s.</p>
+              <p class="v-when">Chime after 30 s like this</p>
+            </div>
+          </div>
+        </div>
+        <p class="note">A short glance down never chimes. Only a posture you hold does.</p>
+      </div>
+    </section>
+
+    <section class="features" id="features">
+      <div class="wrap">
+        <div class="head">
+          <span class="label">Features</span>
+          <h2>A coach, not a nag.</h2>
+          <p>Calibrate once. Plumbline learns your upright posture and compares you with it all day.</p>
+        </div>
+
+        <div class="split">
+          <div>
+            <h3>It tells you the fix.</h3>
+            <p>When you slouch, the dashboard turns red and shows exactly what to change, with a small drawing.</p>
+            <ul><li>Head forward or down</li><li>Leaning in, too close to the screen</li><li>One shoulder low, head tilted</li><li>Looking down at a phone</li></ul>
+          </div>
+          <div class="shot"><img src="img/slouch.png" width="2048" height="1200" alt="Plumbline in Slouch state: Chin back, lift your head, slouching for 14 seconds, with a how-to-fix drawing." loading="lazy"></div>
+        </div>
+
+        <div class="more">
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>Stand-up reminder</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>20-20-20 eye breaks</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 16v-5M11 16V7M16 16v-8M21 16v-3"/></svg>Today and 7-day history</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>"Shift position" nudge</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></svg>Quiet hours and calls</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Pauses when you lock</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>Any webcam</div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>Small second screen</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="privacy" id="privacy">
+      <div class="wrap">
+        <div class="head">
+          <span class="label">Privacy</span>
+          <h2>Your camera stays yours.</h2>
+          <p>Plumbline reads a few body points and throws the picture away.</p>
+        </div>
+        <div class="cards">
+          <div><h3>Runs on your computer</h3><p>Pose detection runs locally. No video, photo or posture data is uploaded. No account.</p></div>
+          <div><h3>Figure, not face</h3><p>The camera tile draws a simple figure by default. Safe to keep on screen during a video call.</p></div>
+          <div><h3>Open source</h3><p>MIT licence. Read every line on <a href="https://github.com/yethusoe91/Plumbline">GitHub</a>.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="download" id="download">
+      <div class="wrap">
+        <div class="box">
+          <h2>Get Plumbline</h2>
+          <div class="cta" style="margin-top:24px">
+            <a class="btn solid" href="https://github.com/yethusoe91/Plumbline/releases/download/v1.0/Plumbline-v1.0-mac-arm64.dmg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>macOS · Apple silicon</a>
+            <a class="btn ghost" id="dl-intel" href="https://github.com/yethusoe91/Plumbline/releases/download/v1.0/Plumbline-v1.0-mac-x86_64.dmg">macOS · Intel</a>
+            <a class="btn ghost" href="https://github.com/yethusoe91/Plumbline/releases/download/v1.0/plumbline_1.0_amd64.deb">Ubuntu · .deb</a>
+          </div>
+          <p class="fine">Version 1.0 · <a href="https://github.com/yethusoe91/Plumbline/releases">Release notes and older versions</a> · <a href="https://github.com/yethusoe91/Plumbline">Source</a></p>
+          <p class="fine"><strong>macOS 12 or newer</strong> · First launch: System Settings → Privacy &amp; Security → Open Anyway</p>
+          <p class="fine"><strong>Ubuntu 22.04 or newer</strong> · x86_64 · <code>sudo apt install ./plumbline_1.0_amd64.deb</code></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap"><span>Plumbline</span><span>Sit up before it hurts.</span></div></footer>
+</body>
+</html>
