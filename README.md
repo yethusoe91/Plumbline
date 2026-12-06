@@ -51,6 +51,18 @@ Everything runs on your machine. The only network call is a one-time download of
   - On quit, the original front-screen setting is restored.
   - On connect, Plumbline sets the rear-screen saver to 1 min (the rear screen goes dark to save power and heat) and the front-screen saver to "Never", so alerts can always light the front screen. Change these under `gopro_screen.apply_on_connect`: setting `159` is the rear saver (1 = 1 min, 0 = never) and `158` is the front saver (0 = never, 1 = match rear). `86` = 0 keeps GoPro voice control (the always-listening microphone) off, and `87` = 0 mutes camera beeps.
   - Press `G` to turn the feature on or off.
+- **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color, today's good % and, while you slouch, the slouch timer.
+  - The menu has: show / hide the mini screen, calibrate, history, a **Camera** list (Auto prefers the GoPro; the camera in use is marked), pause for 30 min or until tomorrow, mute, GoPro front-screen alerts, start at login, settings and quit.
+  - Closing the mini-screen window keeps Plumbline running in the menu bar. Choose **Show mini screen** to bring it back.
+- **Settings page.** **Settings...** in the menu opens a local page (127.0.0.1 only, secret link) for sensitivity, timers, quiet hours and GoPro options. Changes apply at once and are saved to `config.json`.
+- **Quiet chimes.**
+  - Chimes are muted automatically while any app uses the microphone (Zoom, Meet, FaceTime calls).
+  - Optional quiet hours, for example 22:00 to 09:00.
+  - The footer shows why sound is off: Muted, Quiet hours or On a call.
+- **Last 24 h strip** under the video: one block per 30 min, colored by the posture you had most in that half hour; grey means away.
+- **Most common issue**: the history view (`H`) shows which problem happened most today (head forward, leaning in, uneven shoulders, head tilt) and the hour it happens most.
+- **Weekly summary**: a desktop notification on Sunday at 20:00 with your 7-day average, best day, breaks and most common issue.
+- Press `?` on the mini screen to show all keys.
 - Only one copy runs at a time.
 - Calibration and settings persist in `config.json`.
 - Low CPU:
@@ -69,6 +81,7 @@ Everything runs on your machine. The only network call is a one-time download of
 | `F` | Toggle fullscreen on the display the window is on (saved) |
 | `N` | Switch to the next camera; pins it and turns auto-select off (saved) |
 | `G` | Turn GoPro front-screen alerts on / off (saved) |
+| `?` | Show / hide the keys help |
 | `Q` / `Esc` | Quit |
 
 ## 1. Setup and run
@@ -162,7 +175,8 @@ On launch, Plumbline looks for a secondary display.
 
 The installer builds `~/Applications/Plumbline.app`, which you can open from Spotlight or Launchpad. It also adds a login agent, so Plumbline starts at login and waits quietly until the GoPro is plugged in.
 - On the first start, macOS asks whether **Plumbline** may use the camera. Click **Allow**.
-- While the window is open, the Dock shows a Python icon. That's the Python runtime that draws the window.
+- While the window is open, the Dock shows the Plumbline icon (the window is drawn by Python).
+- The menu-bar item starts with the app. It needs `rumps`, which `requirements.txt` installs on macOS.
 - Output goes to `~/Library/Logs/Plumbline.log`.
 - Re-run the installer after moving the project folder.
 
@@ -208,7 +222,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `camera.require_external` | true | Wait for an external camera; never fall back to the built-in one |
 | `camera.ignore_words` | facetime, built-in, desk view, iphone | Camera names treated as built-in |
 | `camera.poll_s` | 5 | How often to check for the camera while waiting |
-| `camera.width/height` | 1280×720 | Requested capture size |
+| `camera.width/height` | null (camera default) | Requested capture size |
 | `camera.mirror` | true | Mirror the preview (metrics are unaffected) |
 | `display.width/height` | 1024×600 | HUD canvas size |
 | `display.x/y` | null | Window position |
@@ -241,6 +255,10 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `alerts.eye_break_min` | 20 | Minutes of screen time between eye breaks (0 = off) |
 | `alerts.eye_break_s` | 20 | Eye break banner length |
 | `alerts.streak_toast_min` | 20 | Celebrate each N minutes of good-posture streak (0 = off) |
+| `alerts.mute_during_calls` | true | No chimes while the microphone is in use |
+| `alerts.quiet_hours` | off, 22:00-09:00 | `enabled`, `start`, `end`: no chimes in this window |
+| `alerts.weekly_summary` | true | Weekly summary notification |
+| `alerts.weekly_day` / `weekly_hour` | 6 / 20 | Day (0 = Monday, 6 = Sunday) and hour for the summary |
 | `gopro_screen.enabled` | true | Drive the GoPro front screen from posture |
 | `gopro_screen.host` | auto | Camera address; auto = `<USB subnet>.51` |
 | `gopro_screen.show_on` | `slouch` | `slouch` = as soon as SLOUCH, `alert` = only after the slouch chime delay, `check` = CHECK or SLOUCH |

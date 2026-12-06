@@ -7,3 +7,6 @@ config.json
 history.json
 .plumbline.lock
 *.tmp
+.state.json
+.commands.jsonl
+menubar_icons/
