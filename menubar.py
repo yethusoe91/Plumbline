@@ -19,6 +19,7 @@ ICON_FOR = {
     "check": "check",
     "slouch": "slouch",
     "calibrating": "check",
+    "recalibrate": "waiting",
     "paused": "paused",
     "waiting": "waiting",
     "nocam": "waiting",
@@ -33,6 +34,7 @@ STATUS_RGB = {
     "check": (0xFF, 0xB5, 0x47),
     "calibrating": (0xFF, 0xB5, 0x47),
     "slouch": (0xFF, 0x6B, 0x5E),
+    "recalibrate": (0x7C, 0xC4, 0xFF),
 }
 
 

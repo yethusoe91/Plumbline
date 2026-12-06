@@ -504,6 +504,7 @@ def build_scenario() -> None:
     at(t + 35, click_action("tab:dashboard"))
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
+    at(t + 38.0, lambda: check(state()["status"] == "recalibrate" and SIM.app.build_hud_state(P.time.monotonic(), True).level is None, "new camera: shows Recalibrate, no posture verdict"))
     at(t + 36.2, lambda: check(not SIM.app.using_gopro() and (not SIM.gopro or SIM.gopro[-1][1] is False), "GoPro screen alerts are off while using FaceTime"))
     at(t + 40, command({"cmd": "camera_auto"}))
     at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))

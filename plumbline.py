@@ -1010,7 +1010,7 @@ class Session:
         self._last_update = None
         self.last_seen = now
 
-    def update(self, now: float, level: Optional[int], issue: Optional[str] = None) -> None:
+    def update(self, now: float, level: Optional[int], issue: Optional[str] = None, present: Optional[bool] = None) -> None:
         dt_s = 0.0 if self._last_update is None else min(now - self._last_update, 1.0)
         self._last_update = now
         grace = self.cfg["slouch_grace_s"]
@@ -1020,6 +1020,12 @@ class Session:
         if self.streak_start is not None and (level is None or (level != GOOD and now - self._last_good > grace)):
             self.streak_start = None
         if level is None:
+            if present:
+                if self.sit_start is None:
+                    self.sit_start = now
+                self.last_seen = now
+                self.eye_present_s += dt_s
+                return
             if self.last_seen is not None and now - self.last_seen > self.cfg["away_reset_s"] and self.sit_start is not None:
                 self.end_sitting()
             return
@@ -1380,6 +1386,7 @@ class HudState:
     moved_text: str = ""
     camera_menu: list = field(default_factory=list)
     framing: Optional[str] = None
+    unsure: bool = False
     calibrated_at: Optional[str] = None
     on_call: bool = False
 
@@ -1958,6 +1965,7 @@ class Hud:
         tip_color = C_TEXT
         right_label, right_value = None, None
         sub = ""
+        sub_color = C_SLOUCH_SOFT
         if mode == "paused":
             badge, label, color = None, "Paused", C_SOFT
             if st.paused == "locked":
@@ -1980,6 +1988,11 @@ class Hud:
         elif not st.calibrated:
             badge, label, color = None, "Set up", C_NEUTRAL
             tip = "Sit upright, then press Calibrate"
+        elif st.unsure:
+            badge, label, color = None, "Recalibrate", C_EYE
+            tip, tip_color = (st.moved_text or "Recalibrate to continue").replace(" Recalibrate?", ""), C_TEXT
+            sub = "Sit upright, then press Recalibrate. Alerts wait until then."
+            sub_color = C_DIM
         elif st.level is None and st.framing == "shoulders":
             badge, label, color = None, "Can't see you", C_CHECK
             tip = "Shoulders out of view. Sit back or tilt the screen down."
@@ -1998,7 +2011,7 @@ class Hud:
         self.text(canvas, label, x0 + 74, y0 + 66, 52, color, 3, max_w=(x1 - x0) - 74 - (190 if right_value else 24))
         self.text(canvas, tip, x0 + 22, y0 + 104, 19, tip_color, 2, max_w=x1 - x0 - 44 - (0 if not right_value else 150))
         if sub:
-            self.text(canvas, sub, x0 + 22, y0 + 126, 13, C_SLOUCH_SOFT, 1, max_w=x1 - x0 - 200)
+            self.text(canvas, sub, x0 + 22, y0 + 126, 13, sub_color, 1, max_w=x1 - x0 - 200)
         if mode == "live" and not right_value and st.calibrated and st.calibrating_left is None and st.calibrated_at:
             self.text(canvas, calibrated_note(st.calibrated_at), x1 - 22, y1 - 16, 11, C_DIM, 1, align="right")
         if mode == "eye" and st.eye_left is not None:
@@ -2301,7 +2314,7 @@ class Hud:
         self.buttons = []
         dt_s = min(0.5, max(0.0, now - self.now)) if self.now else 0.0
         self.now = now
-        target = np.array(COLOR[st.level] if st.calibrated else C_NEUTRAL, dtype=np.float64)
+        target = np.array(C_EYE if st.unsure else COLOR[st.level] if st.calibrated else C_NEUTRAL, dtype=np.float64)
         if self.shown_color is None:
             self.shown_color = target
         else:
@@ -2465,6 +2478,7 @@ class MoveDetector:
 
     def reset(self) -> None:
         self.moved = False
+        self.shifted = False
         self._off_since: Optional[float] = None
         self._ok_since: Optional[float] = None
         self._bad_since: Optional[float] = None
@@ -2493,10 +2507,13 @@ class MoveDetector:
         else:
             self._bad_since = None
         stuck = self._bad_since is not None and now - self._bad_since >= self.STUCK_S
-        if (self._off_since is not None and now - self._off_since >= self.HOLD_S) or stuck:
+        shifted = self._off_since is not None and now - self._off_since >= self.HOLD_S
+        if shifted or stuck:
             self.moved = True
-        elif self.moved and self._ok_since is not None and now - self._ok_since >= 5.0 and level == GOOD:
+            self.shifted = self.shifted or shifted
+        elif self.moved and self._ok_since is not None and now - self._ok_since >= 5.0 and (level == GOOD or self.shifted):
             self.moved = False
+            self.shifted = False
         return self.moved
 
 
@@ -3157,6 +3174,11 @@ class App:
         name = self.current_camera_name()
         return bool(base.get("camera")) and bool(name) and base["camera"] != name
 
+    def unreliable(self) -> bool:
+        if self.calib_until is not None or self.baseline is None:
+            return False
+        return self.camera_changed() or self.mover.shifted
+
     def recalibrate_hint(self) -> Optional[str]:
         if self.calib_until is not None or self.baseline is None:
             return None
@@ -3218,6 +3240,8 @@ class App:
             return "nocam"
         if self.calib_until is not None:
             return "calibrating"
+        if self.unreliable():
+            return "recalibrate"
         return {GOOD: "good", WARN: "check", BAD: "slouch"}.get(self.level, "noperson")
 
     def publish_state(self, now: float, camera_ok: bool, force: bool = False) -> None:
@@ -3230,12 +3254,15 @@ class App:
             "waiting": "Waiting for GoPro",
             "nocam": "Camera reconnecting",
             "calibrating": "Calibrating",
+            "recalibrate": "Recalibrate",
             "noperson": "No person",
             "good": "Good",
             "check": "Check",
             "slouch": "Slouch",
         }
         tip = self.current_tip() if status in ("good", "check", "slouch") else ""
+        if status == "recalibrate":
+            tip = self.recalibrate_hint() or ""
         if status == "noperson" and self.framing == "shoulders":
             labels["noperson"], tip = "Can't see you", "Shoulders out of view. Sit back or tilt the screen down."
         if status == "nocam" and self.alerter.calls.mic_in_use():
@@ -3311,8 +3338,10 @@ class App:
         yesterday = self.history.day_record(dt.date.today() - dt.timedelta(days=1))
         silence = self.alerter.silence_reason()
         baseline = self.baseline or {}
+        unsure = self.unreliable()
         return HudState(
-            level=self.level,
+            unsure=unsure,
+            level=None if unsure else self.level,
             tip=self.current_tip(),
             sub_tip=self.shown_reason.get(self.level, self.assessment).sub_tip,
             issue=self.shown_reason.get(self.level, self.assessment).issue,
@@ -3458,10 +3487,12 @@ class App:
                 fps_t, fps_n = now, 0
 
             if not self.paused:
-                issue = self.assessment.issue if self.level in (WARN, BAD) else None
-                self.session.update(now, self.level, issue)
+                unsure = self.unreliable()
+                shown_level = None if unsure else self.level
+                issue = self.assessment.issue if shown_level in (WARN, BAD) else None
+                self.session.update(now, shown_level, issue, present=self.level is not None)
                 self.run_alerts(now, self.assessment.reason)
-            self.gopro.set_wanted(not self.paused and self.using_gopro() and self.front_screen_wanted(now, self.level), now)
+            self.gopro.set_wanted(not self.paused and not self.unreliable() and self.using_gopro() and self.front_screen_wanted(now, self.level), now)
             self.history.save()
             self.publish_state(now, camera_ok)
             self.check_weekly(now)
