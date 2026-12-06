@@ -15,3 +15,4 @@ logs/
 .menubar_live_*.png
 build/
 dist/
+.DS_Store

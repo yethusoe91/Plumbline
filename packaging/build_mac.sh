@@ -4,7 +4,10 @@ set -euo pipefail
 REPO="${0:A:h:h}"
 cd "$REPO"
 PY="$REPO/.venv/bin/python"
-[[ -x "$PY" ]] || { echo "Run ./install.sh first."; exit 1; }
+if [[ ! -x "$PY" ]]; then
+  "${PYTHON:-python3}" -m venv "$REPO/.venv"
+  "$PY" -m pip install -q -r requirements.txt
+fi
 "$PY" -m pip install -q pyinstaller
 "$PY" -c 'import plumbline; plumbline.ensure_model("lite")'
 
