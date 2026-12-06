@@ -49,6 +49,7 @@ Everything runs on your machine. The only network call is a one-time download of
   - Control goes over the USB link through the Open GoPro HTTP API at `172.2x.1yy.51:8080`, found automatically. The webcam stream keeps running.
   - The screen stays on for at least 4 s so it doesn't flicker.
   - On quit, the original front-screen setting is restored.
+  - On connect, Plumbline sets the rear-screen saver to 1 min (the rear screen goes dark to save power and heat) and the front-screen saver to "Never", so alerts can always light the front screen. Change these under `gopro_screen.apply_on_connect`: setting `159` is the rear saver (1 = 1 min, 0 = never) and `158` is the front saver (0 = never, 1 = match rear).
   - Press `G` to turn the feature on or off.
 - Only one copy runs at a time.
 - Calibration and settings persist in `config.json`.

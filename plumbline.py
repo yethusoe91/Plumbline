@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -105,6 +106,7 @@ DEFAULT_CONFIG = {
         "off_mode": 0,
         "min_on_s": 4.0,
         "restore_on_exit": True,
+        "apply_on_connect": {"159": 1, "158": 0},
     },
 }
 
@@ -219,6 +221,7 @@ class GoProScreen:
         self._applied: Optional[bool] = None
         self._original: Optional[int] = None
         self._host: Optional[str] = None
+        self._configured_host: Optional[str] = None
         self._on_since = 0.0
         self._stopping = False
         self._thread: Optional[threading.Thread] = None
@@ -263,7 +266,15 @@ class GoProScreen:
             return json.loads(body) if body.strip() else {}
         except (OSError, ValueError):
             self._host = None
+            self._configured_host = None
             return None
+
+    def _configure(self) -> None:
+        if self._host is None or self._host == self._configured_host:
+            return
+        for setting, option in self.cfg["apply_on_connect"].items():
+            self._request(f"/gopro/camera/setting?setting={setting}&option={option}")
+        self._configured_host = self._host
 
     def _apply(self, mode: int) -> bool:
         return self._request(f"/gopro/camera/setting?setting={GOPRO_FRONT_LCD_SETTING}&option={mode}") is not None
@@ -282,6 +293,7 @@ class GoProScreen:
                 if state is None:
                     continue
                 self._original = int(state.get("settings", {}).get(str(GOPRO_FRONT_LCD_SETTING), self.cfg["on_mode"]))
+            self._configure()
             mode = self.cfg["on_mode"] if want else self.cfg["off_mode"]
             if self._apply(int(mode)):
                 self._applied = want
@@ -1627,6 +1639,10 @@ def parse_size(text: str) -> tuple[int, int]:
         raise argparse.ArgumentTypeError("size must look like 1024x600")
 
 
+def raise_keyboard_interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Local real-time sitting posture monitor (MediaPipe Pose + OpenCV).")
     p.add_argument("--camera", type=int, help="camera index to use; disables auto-select (saved)")
@@ -1718,6 +1734,7 @@ def main() -> None:
     if instance is None:
         raise SystemExit("Plumbline is already running.")
 
+    signal.signal(signal.SIGTERM, raise_keyboard_interrupt)
     app = App(config, config_path, max_scan)
     try:
         while True:
