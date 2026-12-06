@@ -1811,6 +1811,22 @@ class Hud:
         elif kind == "pause":
             cv2.line(img, P(-0.25, -0.45), P(-0.25, 0.45), color, t, cv2.LINE_AA)
             cv2.line(img, P(0.25, -0.45), P(0.25, 0.45), color, t, cv2.LINE_AA)
+        elif kind == "play":
+            cv2.fillPoly(img, [np.array([P(-0.3, -0.5), P(0.5, 0), P(-0.3, 0.5)])], color, cv2.LINE_AA)
+        elif kind in ("sound", "muted"):
+            body = np.array([P(-0.6, -0.2), P(-0.3, -0.2), P(0.05, -0.5), P(0.05, 0.5), P(-0.3, 0.2), P(-0.6, 0.2)])
+            cv2.fillPoly(img, [body], color, cv2.LINE_AA)
+            if kind == "muted":
+                cv2.line(img, P(0.25, -0.22), P(0.65, 0.22), color, t, cv2.LINE_AA)
+                cv2.line(img, P(0.25, 0.22), P(0.65, -0.22), color, t, cv2.LINE_AA)
+            else:
+                cv2.ellipse(img, P(0.05, 0), (self.L(r * 0.38), self.L(r * 0.38)), 0, -50, 50, color, t, cv2.LINE_AA)
+
+    def icon_button(self, canvas, x0, y0, x1, y1, kind: str, action: str, color=None) -> None:
+        hovered = self._hovered(x0, y0, x1, y1)
+        cv2.circle(canvas, (self.X((x0 + x1) / 2), self.Y((y0 + y1) / 2)), self.L((x1 - x0) / 2), C_TRACK if hovered else C_TILE, -1, cv2.LINE_AA)
+        self.glyph(canvas, kind, (x0 + x1) / 2, (y0 + y1) / 2, 8, color or (C_TEXT if hovered else C_SOFT))
+        self._register(x0, y0, x1, y1, action)
 
     def status_badge(self, img, level: Optional[int], cx: float, cy: float, r: float, color, kind: Optional[str] = None) -> None:
         cv2.circle(img, (self.X(cx), self.Y(cy)), self.L(r), color, -1, cv2.LINE_AA)
@@ -1905,16 +1921,18 @@ class Hud:
             return tuple(int(c[i] * k + fig_bg[i] * (1 - k)) for i in range(3))
 
         g = st.ghost or {}
-        ghost_col = soft(C_NEUTRAL if st.unsure else C_EYE, 0.6)
+        ghost_base = C_NEUTRAL if st.unsure else C_EYE
+        ghost_fill, ghost_edge = soft(ghost_base, 0.16), soft(ghost_base, 0.34)
         if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
             gl = to_canvas(g["mid_x"] - g["shoulder_width"] / 2, g["shoulder_y"])
             gr = to_canvas(g["mid_x"] + g["shoulder_width"] / 2, g["shoulder_y"])
             gh = to_canvas(g["mid_x"], g["ear_y"])
             gr_px = max(self.L(8), int(abs(gr[0] - gl[0]) * 0.2))
-            thin = self.L(2)
-            self.dashed_circle(canvas, gh, gr_px, ghost_col, thin)
-            self.dashed(canvas, (gh[0], gh[1] + gr_px), (gh[0], gl[1]), ghost_col, thin, self.L(4), self.L(4))
-            self.dashed(canvas, gl, gr, ghost_col, thin, self.L(4), self.L(4))
+            band = max(self.L(10), int(gr_px * 0.55))
+            for col, grow in ((ghost_edge, self.L(2)), (ghost_fill, 0)):
+                cv2.line(canvas, gl, gr, col, band + 2 * grow, cv2.LINE_AA)
+                cv2.line(canvas, (gh[0], gh[1]), (gh[0], gl[1]), col, int(band * 0.8) + 2 * grow, cv2.LINE_AA)
+                cv2.circle(canvas, gh, gr_px + self.L(4) + grow, col, -1, cv2.LINE_AA)
         pts = {}
         hidden = st.level is None and st.framing == "shoulders"
         if lm is not None:
@@ -1981,8 +1999,6 @@ class Hud:
                 shoulders_bad = st.issue == "shoulders" and st.level in (WARN, BAD)
                 bcol = color if shoulders_bad else C_GOOD if abs(bubble) < 3 else C_CHECK
         cv2.circle(canvas, (self.X(bx), self.Y(by)), self.L(6), bcol, -1, cv2.LINE_AA)
-        self.text(canvas, "YOU vs GHOST", x0 + 14, y0 + 24, 10, C_NEUTRAL, 2)
-        self.pill(canvas, "V  camera", x1 - 50, y0 + 20, 10, C_DIM, C_CHIP, pad=10)
         dot = color if pts else C_NEUTRAL
         if st.toast:
             caption, dot = st.toast, C_EYE
@@ -2158,8 +2174,16 @@ class Hud:
             self.text(canvas, label, x + w / 2, 42, 14, C_TEXT if active else C_DIM, 2, align="center")
             self._register(x, 20, x + w, 54, f"tab:{key}")
             x += w + 6
-        self.compact_button(canvas, 912, 20, 1004, 54, "Hide", "hide")
-        right = 886.0
+        muted = st.sound_note == "Muted"
+        controls = (
+            ("play" if st.paused else "pause", "pause", C_GOOD if st.paused else None),
+            ("muted" if muted else "sound", "mute", C_CHECK if muted else None),
+            ("dash", "hide", None),
+        )
+        for i, (kind, action, color) in enumerate(controls):
+            cx0 = 1004 - (len(controls) - i) * 34 - (len(controls) - 1 - i) * 6
+            self.icon_button(canvas, cx0, 20, cx0 + 34, 54, kind, action, color)
+        right = 866.0
         dot = C_GOOD if st.camera_ok and not st.paused else C_NEUTRAL
         cam = f"{st.camera_name} {DOT} {'live' if st.camera_ok and not st.paused else 'off'}"
         tw = self.text_w(cam, 12, 2) / self.s
@@ -2217,7 +2241,7 @@ class Hud:
             elif st.paused == "timed" and st.pause_until:
                 tip = f"Until {time.strftime('%H:%M', time.localtime(st.pause_until))}. Camera released."
             else:
-                tip = "Camera released. Press Resume to continue."
+                tip = "Camera released. Press play at the top, or P."
         elif mode == "nocam" and st.on_call:
             badge, label, color, tip = None, "On a call", C_SOFT, "Camera is busy. Plumbline continues after the call."
         elif mode == "nocam":
@@ -2455,37 +2479,30 @@ class Hud:
         self.issue_card(canvas, st, 340, 314, 650, 452)
         self.strip_card(canvas, st, 20, 462, 650, 580, self.level_color if st.level is not None and mode in ("live", "slouch") else None)
         self.camera_tile(canvas, frame, landmarks, st, mode, min_vis, 660, 64, 1004, 322)
+        live = mode in ("live", "slouch") and st.calibrating_left is None
+        ask = None
+        if live and not st.calibrated:
+            ask = ("Calibrate", C_GOOD)
+        elif live and (st.moved or st.unsure):
+            ask = ("Recalibrate", C_EYE)
+        card_y1 = 520 if ask else 580
         if not st.demo and self.coach_alpha < 0.99:
             if st.framing == "shoulders" and st.framing_s >= CAMERA_TIP_AFTER_S and mode == "live":
-                self.camera_tip_card(canvas, st, 660, 332, 1004, 520)
+                self.camera_tip_card(canvas, st, 660, 332, 1004, card_y1)
             else:
-                self.up_next_card(canvas, st, mode, 660, 332, 1004, 520)
+                self.up_next_card(canvas, st, mode, 660, 332, 1004, card_y1)
         issue = None if st.demo else self.coach_last
         alpha = 1.0 if st.demo else self.coach_alpha
         if alpha > 0.01 and (st.demo or self.coach_last is not None):
-            bx0, by0, bx1, by1 = 660, 332, 1004, 520
+            bx0, by0, bx1, by1 = 660, 332, 1004, card_y1
             bg, fg, sub = (bgr("2A1513"), (255, 255, 255), C_SLOUCH_SOFT) if mode == "slouch" else (C_TILE, C_TEXT, C_DIM)
             px0, py0, px1, py1 = self.X(bx0) - 1, self.Y(by0) - 1, self.X(bx1) + 1, self.Y(by1) + 1
             before = canvas[py0:py1, px0:px1].copy()
             self.coach_card(canvas, bx0, by0, bx1, by1, issue, self.now, bg, fg, sub)
             if alpha < 0.99:
                 canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], alpha, before, 1 - alpha, 0)
-        actions = []
-        live = mode in ("live", "slouch") and st.calibrating_left is None
-        if live and not st.calibrated:
-            actions.append(("Calibrate", "calibrate", C_GOOD, C_INK))
-        elif live and (st.moved or st.unsure):
-            actions.append(("Recalibrate", "calibrate", C_EYE, C_INK))
-        actions.append(("Resume" if st.paused else "Pause", "pause", None, None))
-        actions.append(("Unmute" if st.sound_note == "Muted" else "Mute", "mute", None, None))
-        gap = 8
-        bw = (1004 - 660 - gap * (len(actions) - 1)) / len(actions)
-        for i, (label, action, bg, fg) in enumerate(actions):
-            bx = 660 + i * (bw + gap)
-            if bg is None:
-                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action)
-            else:
-                self.compact_button(canvas, bx, 530, bx + bw, 580, label, action, bg, fg)
+        if ask:
+            self.compact_button(canvas, 660, 530, 1004, 580, ask[0], "calibrate", ask[1], C_INK)
 
     def settings_view(self, canvas, st: HudState) -> None:
         cols = {0: (20.0, 504.0), 1: (520.0, 1004.0)}
