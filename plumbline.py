@@ -124,6 +124,7 @@ DEFAULT_CONFIG = {
         "restore_on_exit": True,
         "apply_on_connect": {"159": 1, "158": 0, "86": 0, "87": 0},
     },
+    "menubar": {"show_pct": False},
 }
 
 GOPRO_FRONT_LCD_SETTING = 154
@@ -1908,7 +1909,35 @@ def write_state(state: dict) -> None:
 
 
 SETTINGS_FIELDS = [
-    ("Posture sensitivity", [
+    ("alerts", "Alerts and timers", False, [
+        ("alerts.slouch_alert_s", "Chime after slouching for (seconds)", "float", 1, 120),
+        ("alerts.repeat_s", "Repeat the chime every (seconds)", "float", 10, 900),
+        ("alerts.break_after_min", "Stand-up reminder after sitting (minutes)", "float", 5, 240),
+        ("alerts.eye_break_min", "Eye break every (minutes, 0 = off)", "float", 0, 120),
+        ("alerts.eye_break_s", "Eye break length (seconds)", "float", 5, 120),
+        ("alerts.streak_toast_min", "Celebrate a good streak every (minutes, 0 = off)", "float", 0, 240),
+        ("alerts.away_reset_s", "Time away that counts as a break (seconds)", "float", 10, 1800),
+        ("alerts.notify_on_slouch", "Desktop notification when slouching", "bool"),
+        ("alerts.notify_on_break", "Desktop notification for stand-up breaks", "bool"),
+    ]),
+    ("quiet", "Quiet", False, [
+        ("alerts.mute_during_calls", "Mute chimes while the microphone is in use (calls)", "bool"),
+        ("alerts.quiet_hours.enabled", "Quiet hours (no chimes)", "bool"),
+        ("alerts.quiet_hours.start", "Quiet from", "time"),
+        ("alerts.quiet_hours.end", "Quiet until", "time"),
+    ]),
+    ("gopro", "GoPro front screen", False, [
+        ("gopro_screen.enabled", "Light the GoPro front screen when posture needs attention", "bool"),
+        ("gopro_screen.show_on", "Turn it on", "choice", [("slouch", "As soon as you slouch"), ("alert", "Only when the chime plays"), ("check", "On Check or Slouch")]),
+        ("gopro_screen.on_mode", "Show", "choice", [(3, "Your live view, full screen"), (2, "Your live view"), (1, "Status icons only")]),
+        ("gopro_screen.min_on_s", "Keep it on for at least (seconds)", "float", 1, 60),
+    ]),
+    ("general", "General", False, [
+        ("menubar.show_pct", "Show today's % next to the menu-bar icon", "bool"),
+        ("alerts.weekly_summary", "Weekly summary notification (Sunday 20:00)", "bool"),
+        ("camera.require_external", "Never use the built-in camera automatically", "bool"),
+    ]),
+    ("sensitivity", "Posture sensitivity", True, [
         ("posture.neck_drop_warn", "Neck drop: Check at (%)", "pct", 2, 60),
         ("posture.neck_drop_bad", "Neck drop: Slouch at (%)", "pct", 5, 80),
         ("posture.lean_in_warn", "Lean-in: Check at (%)", "pct", 2, 80),
@@ -1917,51 +1946,117 @@ SETTINGS_FIELDS = [
         ("posture.shoulder_tilt_bad", "Shoulder tilt: Slouch at (degrees)", "float", 2, 40),
         ("posture.head_roll_warn", "Head tilt: Check at (degrees)", "float", 2, 40),
         ("posture.head_roll_bad", "Head tilt: Slouch at (degrees)", "float", 4, 60),
-        ("posture.status_hold_s", "Hold before the status changes (s)", "float", 0, 5),
-    ]),
-    ("Alerts and timers", [
-        ("alerts.slouch_alert_s", "Chime after slouching for (s)", "float", 1, 120),
-        ("alerts.repeat_s", "Repeat the chime every (s)", "float", 10, 900),
-        ("alerts.break_after_min", "Stand-up reminder after sitting (min)", "float", 5, 240),
-        ("alerts.eye_break_min", "Eye break every (min, 0 = off)", "float", 0, 120),
-        ("alerts.eye_break_s", "Eye break length (s)", "float", 5, 120),
-        ("alerts.streak_toast_min", "Celebrate a good streak every (min, 0 = off)", "float", 0, 240),
-        ("alerts.away_reset_s", "Time away that counts as a break (s)", "float", 10, 1800),
-        ("alerts.notify_on_slouch", "Desktop notification when slouching", "bool"),
-        ("alerts.notify_on_break", "Desktop notification for stand-up breaks", "bool"),
-        ("alerts.weekly_summary", "Weekly summary notification (Sunday 20:00)", "bool"),
-    ]),
-    ("Quiet", [
-        ("alerts.mute_during_calls", "Mute chimes while the microphone is in use (calls)", "bool"),
-        ("alerts.quiet_hours.enabled", "Quiet hours (no chimes)", "bool"),
-        ("alerts.quiet_hours.start", "Quiet from", "time"),
-        ("alerts.quiet_hours.end", "Quiet until", "time"),
-    ]),
-    ("GoPro front screen", [
-        ("gopro_screen.enabled", "Use the GoPro front screen for alerts", "bool"),
-        ("gopro_screen.show_on", "Turn it on", "choice", [("slouch", "As soon as you slouch"), ("alert", "Only when the chime plays"), ("check", "On Check or Slouch")]),
-        ("gopro_screen.on_mode", "Show", "choice", [(3, "Your live view, full screen"), (2, "Your live view"), (1, "Status icons only")]),
-        ("gopro_screen.min_on_s", "Keep it on for at least (s)", "float", 1, 60),
-    ]),
-    ("Camera", [
-        ("camera.require_external", "Wait for an external camera (never use the built-in one automatically)", "bool"),
+        ("posture.status_hold_s", "Hold before the status changes (seconds)", "float", 0, 5),
     ]),
 ]
 
+SIT_TIPS = [
+    ("Ears over shoulders, shoulders over hips.", "This is the line Plumbline checks."),
+    ("Back against the chair.", "Keep a small curve in your lower back."),
+    ("Feet flat on the floor.", "Knees about level with your hips."),
+    ("Elbows near 90 degrees, close to your body.", "Shoulders relaxed, not lifted."),
+    ("Top of the screen at or just below eye level.", "About an arm's length away (50-70 cm)."),
+    ("Move every 30-45 minutes.", "The best posture is your next one."),
+]
+
+SIT_SVG = """
+<svg class='sit' viewBox='0 0 380 300' role='img' aria-labelledby='sit-title sit-desc'>
+<title id='sit-title'>How to sit</title>
+<desc id='sit-desc'>A seated figure moves from a slouched pose, with the head forward and back rounded, to an upright pose with ear, shoulder and hip on one vertical line.</desc>
+<line x1='20' y1='272' x2='360' y2='272' stroke='#2C323B' stroke-width='2'/>
+<g stroke='#3A414C' stroke-width='8' stroke-linecap='round' fill='none'>
+<path d='M96 92 L96 186 L194 186'/>
+<path d='M110 186 L110 270 M184 186 L184 270'/>
+<path d='M236 156 L352 156 M248 156 L248 270 M340 156 L340 270'/>
+<path d='M330 156 L330 140 M318 140 L342 140'/>
+</g>
+<rect x='324' y='62' width='10' height='78' rx='3' fill='#4A525E'/>
+<g class='legs' stroke='#C3CAD3' stroke-width='16' stroke-linecap='round' fill='none'>
+<path d='M116 176 L190 176 L196 262 L222 264'/>
+</g>
+<g class='body'>
+<g stroke='#C3CAD3' stroke-width='18' stroke-linecap='round' fill='none'>
+<path class='spine' d='M116 176 L118 106'/>
+<path d='M120 112 L134 152 L236 148' stroke-width='12'/>
+</g>
+<g class='head'>
+<line x1='119' y1='104' x2='121' y2='92' stroke='#C3CAD3' stroke-width='12' stroke-linecap='round'/>
+<circle cx='122' cy='74' r='19' fill='#C3CAD3'/>
+<circle class='ear dot' cx='118' cy='76' r='5'/>
+</g>
+<circle class='shoulder dot' cx='118' cy='108' r='5'/>
+</g>
+<circle class='hip dot' cx='116' cy='176' r='5'/>
+<line class='plumb' x1='116' y1='38' x2='116' y2='186' stroke-width='2' stroke-dasharray='5 6'/>
+<path class='bob' d='M116 196 l-7 -10 l7 -5 l7 5 Z'/>
+</svg>
+"""
+
 SETTINGS_CSS = """
-body{margin:0;background:#0B0D10;color:#F2F4F7;font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,sans-serif}
-main{max-width:720px;margin:0 auto;padding:40px 24px 80px}
-h1{font-size:30px;margin:0 0 4px}
-p.lead{color:#A3ACB9;margin:0 0 28px}
-section{background:#14171C;border-radius:14px;padding:18px 20px;margin-bottom:16px}
-h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#A3ACB9;margin:0 0 12px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:9px 0;border-top:1px solid #23272E}
+*{box-sizing:border-box}
+body{margin:0;background:#0B0D10;color:#F2F4F7;font:15px/1.5 -apple-system,BlinkMacSystemFont,Inter,sans-serif}
+a{color:#7CC4FF}
+.wrap{max-width:980px;margin:0 auto;padding:32px 24px 120px;display:grid;grid-template-columns:200px minmax(0,1fr);gap:32px}
+nav{position:sticky;top:24px;align-self:start;display:flex;flex-direction:column;gap:2px}
+nav .brand{font-weight:700;font-size:18px;margin:0 0 14px 10px}
+nav a{color:#A3ACB9;text-decoration:none;padding:8px 10px;border-radius:8px;min-height:36px}
+nav a:hover,nav a:focus-visible{background:#14171C;color:#F2F4F7;outline:none}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:-.01em}
+p.lead{color:#A3ACB9;margin:0 0 24px}
+section{background:#14171C;border-radius:16px;padding:22px 24px;margin-bottom:18px;scroll-margin-top:24px}
+h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#A3ACB9;margin:0 0 14px;font-weight:600}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #23272E}
 .row:first-of-type{border-top:0}
-label{flex:1}
-input[type=number],input[type=time],select{background:#0B0D10;color:#F2F4F7;border:1px solid #3A404A;border-radius:8px;padding:8px 10px;font:inherit;min-width:120px}
-input[type=checkbox]{width:22px;height:22px;accent-color:#3DDC97}
-button{background:#3DDC97;color:#0B0D10;border:0;border-radius:10px;padding:12px 22px;font:600 15px inherit;cursor:pointer;min-height:44px}
-.saved{background:#123524;color:#9FF0C9;border-radius:10px;padding:10px 14px;margin-bottom:16px}
+label{flex:1;cursor:pointer}
+input[type=number],input[type=time],select{background:#0B0D10;color:#F2F4F7;border:1px solid #3A404A;border-radius:8px;padding:8px 10px;font:inherit;min-width:130px;min-height:40px}
+input[type=checkbox],input[type=radio]{width:22px;height:22px;accent-color:#3DDC97;cursor:pointer}
+input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #7CC4FF;outline-offset:2px}
+details summary{cursor:pointer;color:#A3ACB9;font-size:13px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;list-style:none;min-height:32px}
+details summary::after{content:' +';color:#6B7380}
+details[open] summary::after{content:' -'}
+details[open] summary{margin-bottom:10px}
+.savebar{position:fixed;left:0;right:0;bottom:0;background:rgba(11,13,16,.92);border-top:1px solid #23272E;padding:14px 24px;display:flex;justify-content:center;gap:16px;align-items:center;backdrop-filter:blur(8px)}
+button{background:#3DDC97;color:#0B0D10;border:0;border-radius:10px;padding:12px 26px;font:600 15px inherit;cursor:pointer;min-height:44px}
+.saved{color:#9FF0C9}
+.sit-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:center}
+.stage{background:#0B0D10;border-radius:14px;padding:12px}
+svg.sit{width:100%;height:auto;display:block}
+.caption{display:flex;justify-content:center;gap:8px;margin-top:6px;font-size:14px;font-weight:600;min-height:22px;position:relative}
+.caption span{position:absolute;transition:none}
+.cap-bad{color:#FF6B5E}.cap-good{color:#3DDC97}
+ol.tips{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+ol.tips li{display:grid;grid-template-columns:28px 1fr;gap:10px}
+ol.tips .n{width:26px;height:26px;border-radius:50%;background:#1E2A24;color:#3DDC97;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+ol.tips b{display:block;font-weight:600}
+ol.tips small{color:#A3ACB9;font-size:13px}
+.note{margin:16px 0 0;color:#A3ACB9;font-size:14px}
+.dot{fill:#0B0D10;stroke-width:3}
+.body{transform-box:view-box;transform-origin:116px 176px;animation:body 7s ease-in-out infinite}
+.head{transform-box:view-box;transform-origin:120px 104px;animation:head 7s ease-in-out infinite}
+.plumb{animation:line 7s ease-in-out infinite}
+.bob,.dot{animation:fill 7s ease-in-out infinite}
+.dot{animation-name:ring}
+.cap-bad{animation:showbad 7s ease-in-out infinite}
+.cap-good{animation:showgood 7s ease-in-out infinite}
+@keyframes body{0%,28%{transform:rotate(17deg)}42%,90%{transform:rotate(0)}100%{transform:rotate(17deg)}}
+@keyframes head{0%,28%{transform:translate(10px,4px) rotate(14deg)}42%,90%{transform:none}100%{transform:translate(10px,4px) rotate(14deg)}}
+@keyframes line{0%,30%{stroke:#FF6B5E}42%,90%{stroke:#3DDC97}100%{stroke:#FF6B5E}}
+@keyframes fill{0%,30%{fill:#FF6B5E}42%,90%{fill:#3DDC97}100%{fill:#FF6B5E}}
+@keyframes ring{0%,30%{stroke:#FF6B5E}42%,90%{stroke:#3DDC97}100%{stroke:#FF6B5E}}
+@keyframes showbad{0%,30%{opacity:1}36%,94%{opacity:0}100%{opacity:1}}
+@keyframes showgood{0%,30%{opacity:0}40%,90%{opacity:1}96%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){
+.body,.head,.plumb,.bob,.dot,.cap-bad,.cap-good{animation:none}
+.plumb,.dot{stroke:#3DDC97}.bob{fill:#3DDC97}.cap-bad{opacity:0}
+}
+.week{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:end}
+.bars{display:flex;gap:10px;align-items:flex-end;height:150px}
+.bar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:6px;height:100%;font-size:12px;color:#A3ACB9}
+.bar i{display:block;width:100%;border-radius:6px 6px 2px 2px;min-height:3px}
+.bar.today{color:#F2F4F7;font-weight:600}
+.facts{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 16px}
+.facts dt{color:#A3ACB9}.facts dd{margin:0;font-weight:600}
+@media (max-width:760px){.wrap{grid-template-columns:1fr}nav{position:static;flex-direction:row;flex-wrap:wrap}nav .brand{width:100%}.sit-grid,.week{grid-template-columns:1fr}}
 """
 
 
@@ -1993,40 +2088,113 @@ class SettingsServer:
         self.httpd.shutdown()
         self.httpd.server_close()
 
-    def render(self, saved: bool) -> bytes:
-        cfg = self.app.config
+    def field_html(self, spec) -> str:
         esc = html_lib.escape
-        parts = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Plumbline settings</title><style>{SETTINGS_CSS}</style></head><body><main>"]
-        parts.append("<h1>Plumbline settings</h1><p class='lead'>Changes apply right away and are saved on this Mac only.</p>")
-        if saved:
-            parts.append("<div class='saved' role='status'>Saved.</div>")
+        path, label, kind = spec[0], spec[1], spec[2]
+        field_id = "f_" + path.replace(".", "_")
+        value = get_path(self.app.config, path)
+        out = [f"<div class='row'><label for='{field_id}'>{esc(label)}</label>"]
+        if kind == "bool":
+            out.append(f"<input type='checkbox' id='{field_id}' name='{esc(path)}' value='1'{' checked' if value else ''}>")
+        elif kind == "time":
+            out.append(f"<input type='time' id='{field_id}' name='{esc(path)}' value='{esc(str(value))}'>")
+        elif kind == "choice":
+            options = "".join(f"<option value='{esc(str(v))}'{' selected' if str(v) == str(value) else ''}>{esc(text)}</option>" for v, text in spec[3])
+            out.append(f"<select id='{field_id}' name='{esc(path)}'>{options}</select>")
+        else:
+            shown = round(float(value) * 100, 1) if kind == "pct" else value
+            out.append(f"<input type='number' id='{field_id}' name='{esc(path)}' value='{esc(str(shown))}' min='{spec[3]}' max='{spec[4]}' step='any'>")
+        out.append("</div>")
+        return "".join(out)
+
+    def sit_html(self) -> str:
+        tips = "".join(f"<li><span class='n'>{i}</span><span><b>{html_lib.escape(t)}</b><small>{html_lib.escape(s)}</small></span></li>" for i, (t, s) in enumerate(SIT_TIPS, 1))
+        return (
+            "<section id='sit' aria-labelledby='sit-h'><h2 id='sit-h'>How to sit</h2><div class='sit-grid'>"
+            f"<div class='stage'>{SIT_SVG}<div class='caption' aria-hidden='true'><span class='cap-bad'>Slouched: head forward, back rounded</span>"
+            "<span class='cap-good'>Upright: ear, shoulder and hip in one line</span></div></div>"
+            f"<ol class='tips'>{tips}</ol></div>"
+            "<p class='note'>Sit like this, then press <b>Calibrate now</b> in the menu (or C on the mini screen). Plumbline measures against that posture.</p></section>"
+        )
+
+    def week_html(self) -> str:
+        history = self.app.history
+        bars = []
+        days = history.last_days(7)
+        for i, (day, pct) in enumerate(days):
+            name = "Today" if i == len(days) - 1 else day.strftime("%a")
+            if pct is None:
+                bar = "<i style='height:3px;background:#2C323B'></i>"
+                label = "-"
+            else:
+                color = "#3DDC97" if pct >= 80 else "#FFB547" if pct >= 60 else "#FF6B5E"
+                bar = f"<i style='height:{max(3, pct):.0f}%;background:{color}'></i>"
+                label = f"{pct:.0f}%"
+            today_cls = " today" if i == len(days) - 1 else ""
+            bars.append(f"<div class='bar{today_cls}'><span>{label}</span>{bar}<span>{name}</span></div>")
+        summary = history.week_summary()
+        if summary:
+            facts = "".join(
+                f"<dt>{html_lib.escape(k)}</dt><dd>{html_lib.escape(v)}</dd>" for k, v in (line.split(": ", 1) for line in summary.split("\n"))
+            )
+            facts_html = f"<dl class='facts'>{facts}</dl>"
+        else:
+            facts_html = "<p class='note'>Not enough posture data yet. Check back after a day at your desk.</p>"
+        return (
+            "<section id='week' aria-labelledby='week-h'><h2 id='week-h'>This week</h2><div class='week'>"
+            f"<div class='bars' role='img' aria-label='Good posture per day, last 7 days'>{''.join(bars)}</div>{facts_html}</div></section>"
+        )
+
+    def camera_html(self) -> str:
+        esc = html_lib.escape
+        cam = self.app.config["camera"]
+        auto = bool(cam["auto_select"])
+        rows = [
+            "<div class='row'><label for='cam_auto'>Auto (prefer the GoPro)</label>"
+            f"<input type='radio' id='cam_auto' name='camera.choice' value='auto'{' checked' if auto else ''}></div>"
+        ]
+        for index, name in sorted(self.app.cameras.items()):
+            in_use = " - in use" if index == self.app.camera_index else ""
+            checked = " checked" if not auto and cam["index"] == index else ""
+            rows.append(
+                f"<div class='row'><label for='cam_{index}'>{esc(name)}{esc(in_use)}</label>"
+                f"<input type='radio' id='cam_{index}' name='camera.choice' value='{index}'{checked}></div>"
+            )
+        login = (
+            "<div class='row'><label for='f_login'>Start Plumbline at login</label>"
+            f"<input type='checkbox' id='f_login' name='login' value='1'{' checked' if login_enabled() else ''}></div>"
+            if APP_BUNDLE.exists()
+            else ""
+        )
+        return f"<section id='camera' aria-labelledby='camera-h'><h2 id='camera-h'>Camera</h2>{''.join(rows)}{login}</section>"
+
+    def render(self, saved: bool) -> bytes:
+        esc = html_lib.escape
+        nav = [("sit", "How to sit"), ("week", "This week"), ("camera", "Camera")] + [(key, title) for key, title, _, _ in SETTINGS_FIELDS]
+        parts = [
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>Plumbline</title><style>{SETTINGS_CSS}</style></head><body><div class='wrap'>"
+            "<nav aria-label='Sections'><div class='brand'>Plumbline</div>"
+            + "".join(f"<a href='#{key}'>{esc(title)}</a>" for key, title in nav)
+            + "</nav><main><h1>Plumbline</h1><p class='lead'>Settings are saved on this Mac only and apply right away.</p>"
+        ]
+        parts.append(self.sit_html())
+        parts.append(self.week_html())
         parts.append("<form method='post'>")
-        for section, fields_ in SETTINGS_FIELDS:
-            parts.append(f"<section><h2>{esc(section)}</h2>")
-            for spec in fields_:
-                path, label, kind = spec[0], spec[1], spec[2]
-                field_id = "f_" + path.replace(".", "_")
-                value = get_path(cfg, path)
-                parts.append(f"<div class='row'><label for='{field_id}'>{esc(label)}</label>")
-                if kind == "bool":
-                    checked = " checked" if value else ""
-                    parts.append(f"<input type='checkbox' id='{field_id}' name='{esc(path)}' value='1'{checked}>")
-                elif kind == "time":
-                    parts.append(f"<input type='time' id='{field_id}' name='{esc(path)}' value='{esc(str(value))}'>")
-                elif kind == "choice":
-                    options = "".join(f"<option value='{esc(str(v))}'{' selected' if str(v) == str(value) else ''}>{esc(text)}</option>" for v, text in spec[3])
-                    parts.append(f"<select id='{field_id}' name='{esc(path)}'>{options}</select>")
-                else:
-                    shown = round(float(value) * 100, 1) if kind == "pct" else value
-                    parts.append(f"<input type='number' id='{field_id}' name='{esc(path)}' value='{esc(str(shown))}' min='{spec[3]}' max='{spec[4]}' step='any'>")
-                parts.append("</div>")
-            parts.append("</section>")
-        parts.append("<button type='submit'>Save settings</button></form></main></body></html>")
+        parts.append(self.camera_html())
+        for key, title, collapsed, fields_ in SETTINGS_FIELDS:
+            rows = "".join(self.field_html(spec) for spec in fields_)
+            if collapsed:
+                parts.append(f"<section id='{key}'><details><summary>{esc(title)}</summary>{rows}</details></section>")
+            else:
+                parts.append(f"<section id='{key}' aria-labelledby='{key}-h'><h2 id='{key}-h'>{esc(title)}</h2>{rows}</section>")
+        status = "<span class='saved' role='status'>Saved</span>" if saved else "<span role='status'></span>"
+        parts.append(f"<div class='savebar'>{status}<button type='submit'>Save settings</button></div></form></main></div></body></html>")
         return "".join(parts).encode()
 
     def apply(self, form: dict) -> None:
         cfg = self.app.config
-        for _, fields_ in SETTINGS_FIELDS:
+        for _, _, _, fields_ in SETTINGS_FIELDS:
             for spec in fields_:
                 path, kind = spec[0], spec[2]
                 raw = form.get(path, [None])[0]
@@ -2051,6 +2219,19 @@ class SettingsServer:
                         continue
                     number = max(spec[3], min(spec[4], number))
                     set_path(cfg, path, number / 100 if kind == "pct" else number)
+        cam = cfg["camera"]
+        choice = form.get("camera.choice", [None])[0]
+        before = (cam["auto_select"], cam["index"])
+        if choice == "auto":
+            cam["auto_select"] = True
+        elif choice is not None and choice.isdigit() and int(choice) in self.app.cameras:
+            cam["auto_select"], cam["index"] = False, int(choice)
+        if (cam["auto_select"], cam["index"]) != before:
+            self.app.switch_requested = True
+        if APP_BUNDLE.exists():
+            wanted = form.get("login", [None])[0] == "1"
+            if wanted != login_enabled():
+                set_login(wanted)
         self.app.status.hold_s = float(cfg["posture"]["status_hold_s"])
         self.app.persist()
 
@@ -2072,6 +2253,7 @@ class SettingsServer:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -2488,7 +2670,8 @@ class App:
         elif name == "login":
             set_login(not login_enabled())
         elif name == "settings" and self.settings:
-            open_url(self.settings.url)
+            section = str(cmd.get("section", ""))
+            open_url(self.settings.url + (f"#{section}" if section.isalnum() else ""))
         elif name == "weekly":
             self.send_weekly(force=True)
 
@@ -2626,6 +2809,7 @@ class App:
             "login_available": APP_BUNDLE.exists(),
             "settings": bool(self.settings),
             "week_summary": self.history.week_summary(),
+            "show_pct": bool(self.config["menubar"]["show_pct"]),
         })
 
     def wait_for_camera(self) -> Optional[int]:

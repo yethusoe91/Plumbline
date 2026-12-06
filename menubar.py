@@ -27,7 +27,6 @@ ICON_FOR = {
 ACCESSORY_POLICY = 1
 ICON_POINTS = 15
 TITLE_POINTS = 11
-PREFS_PATH = ROOT / ".menubar.json"
 STATUS_RGB = {
     "good": (0x3D, 0xDC, 0x97),
     "check": (0xFF, 0xB5, 0x47),
@@ -78,37 +77,22 @@ class PlumblineMenu(rumps.App):
         self.state: dict = {}
         self.sized = False
         self.shown_title: str | None = None
-        self.show_pct = self.load_prefs().get("show_pct", False)
-        self.pct_item = rumps.MenuItem("Show % in menu bar", callback=self.toggle_pct)
-        self.pct_item.state = int(self.show_pct)
-        self.camera_signature: tuple = ()
-        self.status_item = rumps.MenuItem("Starting...")
+        self.status_item = rumps.MenuItem("Starting\u2026")
         self.detail_item = rumps.MenuItem("")
         self.today_item = rumps.MenuItem("")
         self.sitting_item = rumps.MenuItem("")
-        self.window_item = rumps.MenuItem("Show mini screen", callback=lambda _: send("toggle_window"), key="1")
+        self.window_item = rumps.MenuItem("Show mini screen", callback=lambda _: send("toggle_window"))
         self.calibrate_item = rumps.MenuItem("Calibrate now", callback=lambda _: send("calibrate"))
-        self.history_item = rumps.MenuItem("History\u2026", callback=lambda _: send("history"))
-        self.camera_header = rumps.MenuItem("Camera")
+        self.history_item = rumps.MenuItem("History", callback=lambda _: send("history"))
         self.pause30_item = rumps.MenuItem("Pause for 30 min", callback=lambda _: send("pause", minutes=30))
         self.pause_tomorrow_item = rumps.MenuItem("Pause until tomorrow", callback=lambda _: send("pause", until="tomorrow"))
         self.resume_item = rumps.MenuItem("Resume now", callback=lambda _: send("resume"))
         self.mute_item = rumps.MenuItem("Mute chimes", callback=lambda _: send("mute"))
-        self.gopro_item = rumps.MenuItem("GoPro front-screen alerts", callback=lambda _: send("gopro"))
-        self.login_item = rumps.MenuItem("Start at login", callback=lambda _: send("login"))
-        self.weekly_item = rumps.MenuItem("This week's summary\u2026", callback=self.show_week)
+        self.sit_item = rumps.MenuItem("How to sit\u2026", callback=lambda _: send("settings", section="sit"))
         self.settings_item = rumps.MenuItem("Settings\u2026", callback=lambda _: send("settings"), key=",")
         self.quit_item = rumps.MenuItem("Quit Plumbline", callback=self.quit, key="q")
         for item in (self.status_item, self.detail_item, self.today_item, self.sitting_item):
             item.set_callback(None)
-        self.build_menu([])
-
-    def build_menu(self, cameras: list[tuple[str, str]]) -> None:
-        self.menu.clear()
-        camera_items = [rumps.MenuItem("Auto (prefer GoPro)", callback=lambda _: send("camera_auto"))]
-        for index, name in cameras:
-            camera_items.append(rumps.MenuItem(name, callback=lambda _, i=index: send("camera", index=int(i))))
-        self.camera_items = camera_items
         self.menu = [
             self.status_item,
             self.detail_item,
@@ -119,22 +103,15 @@ class PlumblineMenu(rumps.App):
             self.calibrate_item,
             self.history_item,
             None,
-            self.camera_header,
-            *camera_items,
-            None,
             self.pause30_item,
             self.pause_tomorrow_item,
             self.resume_item,
             self.mute_item,
-            self.gopro_item,
             None,
-            self.login_item,
-            self.pct_item,
-            self.weekly_item,
+            self.sit_item,
             self.settings_item,
             self.quit_item,
         ]
-        self.camera_header.set_callback(None)
 
     def set_icon(self, path: Path) -> None:
         self.icon = str(path)
@@ -144,19 +121,6 @@ class PlumblineMenu(rumps.App):
                 self._nsapp.setStatusBarIcon()
             except AttributeError:
                 pass
-
-    @staticmethod
-    def load_prefs() -> dict:
-        try:
-            return json.loads(PREFS_PATH.read_text())
-        except (OSError, ValueError):
-            return {}
-
-    def toggle_pct(self, _) -> None:
-        self.show_pct = not self.show_pct
-        self.pct_item.state = int(self.show_pct)
-        PREFS_PATH.write_text(json.dumps({"show_pct": self.show_pct}))
-        self.shown_title = None
 
     def set_title(self, text: str) -> None:
         if text == self.shown_title:
@@ -175,10 +139,6 @@ class PlumblineMenu(rumps.App):
             NSBaselineOffsetAttributeName: 0.5,
         }
         button.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(" " + text, attrs))
-
-    def show_week(self, _) -> None:
-        text = self.state.get("week_summary") or "Not enough posture data yet. Check back after a day at your desk."
-        rumps.alert(title="This week", message=text, ok="OK")
 
     def quit(self, _) -> None:
         send("quit")
@@ -213,7 +173,7 @@ class PlumblineMenu(rumps.App):
         elif status in ("waiting", "nocam"):
             self.set_title("")
         else:
-            self.set_title("" if pct is None or not self.show_pct else f"{pct:.0f}%")
+            self.set_title("" if pct is None or not state.get("show_pct") else f"{pct:.0f}%")
 
         rich(self.status_item, state.get("label", ""), 15, 0.5, STATUS_RGB.get(status))
         detail = state.get("tip") or ""
@@ -230,19 +190,6 @@ class PlumblineMenu(rumps.App):
         rich(self.sitting_item, f"Sitting {fmt(state.get('sit_s', 0))} \u00b7 break at {fmt(state.get('break_s', 0))}", secondary=True)
         hide(self.sitting_item, status in ("paused", "waiting", "nocam"))
 
-        cameras = sorted(state.get("cameras", {}).items(), key=lambda kv: int(kv[0]))
-        signature = tuple(cameras)
-        if signature != self.camera_signature:
-            self.camera_signature = signature
-            self.build_menu(cameras)
-        auto = state.get("auto_camera", True)
-        current = state.get("camera_index")
-        self.camera_items[0].state = int(auto)
-        for item, (index, name) in zip(self.camera_items[1:], cameras):
-            in_use = current is not None and int(index) == int(current)
-            item.state = int(not auto and in_use)
-            item.title = f"{name} \u00b7 in use" if in_use else name
-
         paused = bool(state.get("paused"))
         self.window_item.title = "Hide mini screen" if state.get("window_visible") else "Show mini screen"
         hide(self.resume_item, not paused or state.get("paused") == "locked")
@@ -250,10 +197,8 @@ class PlumblineMenu(rumps.App):
         hide(self.pause_tomorrow_item, paused)
         hide(self.calibrate_item, paused or status in ("waiting", "nocam"))
         self.mute_item.state = int(bool(state.get("muted")))
-        self.gopro_item.state = int(bool(state.get("gopro_screen")))
-        self.login_item.state = int(bool(state.get("login")))
-        self.login_item.set_callback((lambda _: send("login")) if state.get("login_available") else None)
         self.settings_item.set_callback((lambda _: send("settings")) if state.get("settings") else None)
+        self.sit_item.set_callback((lambda _: send("settings", section="sit")) if state.get("settings") else None)
 
 
 def main() -> None:
