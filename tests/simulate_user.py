@@ -92,6 +92,13 @@ def too_close_pose():
     return lm
 
 
+def edge_pose():
+    lm = make_pose()
+    for i in (P.L_SHOULDER, P.R_SHOULDER, P.L_EAR, P.R_EAR, P.NOSE):
+        lm[i] = LM(lm[i].x, lm[i].y + 0.33)
+    return lm
+
+
 POSES = {
     "upright": make_pose(),
     "neck": make_pose(neck=0.3),
@@ -100,6 +107,7 @@ POSES = {
     "roll": make_pose(roll=12),
     "phone": make_pose(neck=0.12, look=0.22),
     "too_close": too_close_pose(),
+    "edge": edge_pose(),
     "away": None,
 }
 
@@ -168,7 +176,10 @@ class FakeDetector:
         pass
 
     def detect(self, frame):
-        lm = POSES[SIM.pose]
+        name = SIM.pose
+        if name == "flicker":
+            name = "upright" if int(CLOCK.mono / 0.6) % 2 == 0 else "too_close"
+        lm = POSES[name]
         return None if lm is None else (lm, 1920, 1080)
 
     def close(self) -> None:
@@ -418,6 +429,31 @@ def build_scenario() -> None:
     capture("09c_too_close", 240.5)
     at(252.0, lambda: check(SIM.chimes("slouch", 234, 252) == 0, "no chime while shoulders are out of view"))
     at(252.5, pose("upright"))
+
+    flicker_levels: list = []
+    at(256.0, pose("flicker"))
+    for k in range(40):
+        at(257.0 + k * 0.25, lambda: flicker_levels.append(level_now()))
+    at(267.0, lambda: check(None not in flicker_levels, "shoulders flicker at the edge: no 'Can't see you' blinking"))
+    old_baseline: dict = {}
+    at(267.5, lambda: old_baseline.update(ref=SIM.app.baseline))
+    at(268.0, key("c"))
+    at(282.0, lambda: check(SIM.app.calib_until is None and SIM.app.baseline is not old_baseline["ref"], "Calibrate still works while shoulders flicker"))
+    at(283.0, pose("upright"))
+    at(285.0, pose("too_close"))
+    at(286.0, lambda: check(level_now() is not None, "short loss of shoulders (1 s) keeps the last verdict"))
+    at(288.5, lambda: check(level_now() is None and SIM.app.framing == "shoulders", "shoulders gone over 2 s: 'Can't see you'"))
+    at(289.0, pose("upright"))
+    at(291.0, pose("edge"))
+    at(294.0, lambda: check(SIM.app.edge and SIM.app.build_hud_state(P.time.monotonic(), True).edge, "shoulders near the bottom edge: edge hint shown"))
+    capture("09d_edge_hint", 294.5)
+    at(296.0, pose("upright"))
+    at(298.0, lambda: check(not SIM.app.edge, "edge hint gone when sitting back"))
+    at(300.0, pose("away"))
+    at(301.0, key("c"))
+    at(305.0, lambda: check(SIM.app.calib_until is not None, "calibration waits for you up to 10 s"))
+    at(313.0, lambda: check(SIM.app.calib_until is None and "failed" in (SIM.app.toast or ""), "nobody in view for 10 s: calibration fails with a message"))
+    at(316.0, pose("upright"))
     capture("10_eye_break", 1212.0)
     at(1240.0, eye_check)
 

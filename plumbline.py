@@ -653,6 +653,11 @@ def line_angle(a: np.ndarray, b: np.ndarray) -> float:
 
 KEY_POINTS = (NOSE, L_EAR, R_EAR, L_SHOULDER, R_SHOULDER)
 FRAME_MARGIN = 0.02
+EDGE_TIP = "Shoulders near the edge. Tilt the screen down a little."
+EDGE_Y = 0.92
+LOST_GRACE_S = 2.0
+CALIB_MIN_SAMPLES = 8
+CALIB_MAX_S = 10.0
 
 
 def in_frame(lm, i: int) -> bool:
@@ -677,6 +682,12 @@ def framing_problem(lm, view: str, min_vis: float) -> Optional[str]:
     if (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 <= ear_y:
         return "shoulders"
     return None
+
+
+def near_edge(lm, view: str) -> bool:
+    if lm is None or view == "side":
+        return False
+    return (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 > EDGE_Y
 
 
 def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[Metrics]:
@@ -1386,6 +1397,7 @@ class HudState:
     moved_text: str = ""
     camera_menu: list = field(default_factory=list)
     framing: Optional[str] = None
+    edge: bool = False
     unsure: bool = False
     calibrated_at: Optional[str] = None
     on_call: bool = False
@@ -1984,6 +1996,8 @@ class Hud:
         elif st.calibrating_left is not None:
             badge, label, color = None, "Hold still", C_EYE
             tip = "Sit upright and stay still"
+            if st.edge:
+                sub, sub_color = EDGE_TIP, C_DIM
             right_label, right_value = "CALIBRATING", str(math.ceil(st.calibrating_left))
         elif not st.calibrated:
             badge, label, color = None, "Set up", C_NEUTRAL
@@ -2004,6 +2018,8 @@ class Hud:
             sub = "Moved your seat or camera? Press Recalibrate." if st.moved else st.sub_tip
         elif st.moved:
             tip, tip_color = st.moved_text or "Looks like you moved. Recalibrate?", C_EYE
+        elif st.edge:
+            sub, sub_color = EDGE_TIP, C_DIM
         if mode in ("live", "slouch") and st.calibrated and st.calibrating_left is None and st.break_s > 0 and st.sit_s >= st.break_s and mode != "slouch":
             tip, tip_color = f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", C_CHECK
         self.box(canvas, x0, y0, x1, y1, 16, bg)
@@ -2620,6 +2636,8 @@ class App:
         self.mover = MoveDetector()
         self.camera_menu_open = False
         self.framing: Optional[str] = None
+        self.edge = False
+        self.last_metrics_at = 0.0
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2629,6 +2647,7 @@ class App:
         self.camera_index: Optional[int] = None
         self.cameras: dict[int, str] = {}
         self.calib_until: Optional[float] = None
+        self.calib_started = 0.0
         self.calib_samples: list[Metrics] = []
         self.toast: Optional[str] = None
         self.toast_until = 0.0
@@ -2966,13 +2985,17 @@ class App:
         if self.paused or self.grabber is None:
             return
         self.calib_samples = []
-        self.calib_until = time.monotonic() + float(self.config["calibration"]["seconds"])
+        self.calib_started = time.monotonic()
+        self.calib_until = self.calib_started + float(self.config["calibration"]["seconds"])
 
     def finish_calibration(self) -> None:
+        if len(self.calib_samples) < CALIB_MIN_SAMPLES and time.monotonic() - self.calib_started < CALIB_MAX_S:
+            self.calib_until = time.monotonic() + 0.5
+            return
         self.calib_until = None
         required = ("side_angle",) if self.view == "side" else ("neck_ratio", "shoulder_width", "shoulder_tilt")
         baseline = median_metrics(self.calib_samples)
-        if len(self.calib_samples) < 8 or any(k not in baseline for k in required):
+        if len(self.calib_samples) < CALIB_MIN_SAMPLES or any(k not in baseline for k in required):
             self.show_toast("Calibration failed - stay in view", 3.5)
             return
         baseline["calibrated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -3383,6 +3406,7 @@ class App:
             moved_text=self.recalibrate_hint() or "",
             camera_menu=self.camera_menu_rows() if self.camera_menu_open else [],
             framing=self.framing if self.level is None else None,
+            edge=self.edge,
             calibrated_at=baseline.get("calibrated_at"),
             on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )
@@ -3446,17 +3470,25 @@ class App:
                     detection = self.pose.detect(frame)
                     raw_metrics = None
                     landmarks = None
-                    self.framing = None
+                    framing = None
                     if detection is not None:
                         landmarks, iw, ih = detection
-                        self.framing = framing_problem(landmarks, self.view, self.min_vis)
+                        framing = framing_problem(landmarks, self.view, self.min_vis)
                         raw_metrics = compute_metrics(landmarks, iw, ih, self.view, self.min_vis)
+                    if raw_metrics is not None:
+                        self.last_metrics_at = loop_start
+                        self.framing = None
+                        self.edge = near_edge(landmarks, self.view)
+                    elif loop_start - self.last_metrics_at >= LOST_GRACE_S:
+                        self.framing = framing
+                        self.edge = False
                     if self.calib_until is not None and raw_metrics is not None:
                         self.calib_samples.append(raw_metrics)
-                    metrics = self.smoother.update(raw_metrics)
-                    if metrics is None:
+                    holding = raw_metrics is None and loop_start - self.last_metrics_at < LOST_GRACE_S
+                    metrics = None if holding else self.smoother.update(raw_metrics)
+                    if metrics is None and not holding:
                         self.level = self.status.update(None, loop_start)
-                    else:
+                    elif metrics is not None:
                         self.assessment = assess(metrics, self.baseline, self.config["posture"], self.view)
                         self.shown_reason[self.assessment.level] = self.assessment
                         self.level = self.status.update(self.assessment.level, loop_start)
