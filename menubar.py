@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import rumps
-from AppKit import NSApplication, NSAttributedString, NSFont, NSFontAttributeName, NSBaselineOffsetAttributeName
+from AppKit import NSApplication, NSAttributedString, NSColor, NSFont, NSFontAttributeName, NSBaselineOffsetAttributeName, NSForegroundColorAttributeName
 
 ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / ".state.json"
@@ -28,6 +28,25 @@ ACCESSORY_POLICY = 1
 ICON_POINTS = 15
 TITLE_POINTS = 11
 PREFS_PATH = ROOT / ".menubar.json"
+STATUS_RGB = {
+    "good": (0x3D, 0xDC, 0x97),
+    "check": (0xFF, 0xB5, 0x47),
+    "calibrating": (0xFF, 0xB5, 0x47),
+    "slouch": (0xFF, 0x6B, 0x5E),
+}
+
+
+def rich(item, text: str, size: float = 13, weight: float = 0.0, rgb=None, secondary: bool = False) -> None:
+    if rgb is not None:
+        color = NSColor.colorWithSRGBRed_green_blue_alpha_(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1.0)
+    else:
+        color = NSColor.secondaryLabelColor() if secondary else NSColor.labelColor()
+    attrs = {NSFontAttributeName: NSFont.menuFontOfSize_(size) if weight == 0 else NSFont.systemFontOfSize_weight_(size, weight), NSForegroundColorAttributeName: color}
+    item._menuitem.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(text, attrs))
+
+
+def hide(item, hidden: bool) -> None:
+    item._menuitem.setHidden_(hidden)
 
 
 def fmt(seconds: float) -> str:
@@ -69,7 +88,7 @@ class PlumblineMenu(rumps.App):
         self.sitting_item = rumps.MenuItem("")
         self.window_item = rumps.MenuItem("Show mini screen", callback=lambda _: send("toggle_window"), key="1")
         self.calibrate_item = rumps.MenuItem("Calibrate now", callback=lambda _: send("calibrate"))
-        self.history_item = rumps.MenuItem("History...", callback=lambda _: send("history"))
+        self.history_item = rumps.MenuItem("History\u2026", callback=lambda _: send("history"))
         self.camera_header = rumps.MenuItem("Camera")
         self.pause30_item = rumps.MenuItem("Pause for 30 min", callback=lambda _: send("pause", minutes=30))
         self.pause_tomorrow_item = rumps.MenuItem("Pause until tomorrow", callback=lambda _: send("pause", until="tomorrow"))
@@ -77,8 +96,8 @@ class PlumblineMenu(rumps.App):
         self.mute_item = rumps.MenuItem("Mute chimes", callback=lambda _: send("mute"))
         self.gopro_item = rumps.MenuItem("GoPro front-screen alerts", callback=lambda _: send("gopro"))
         self.login_item = rumps.MenuItem("Start at login", callback=lambda _: send("login"))
-        self.weekly_item = rumps.MenuItem("This week's summary...", callback=self.show_week)
-        self.settings_item = rumps.MenuItem("Settings...", callback=lambda _: send("settings"), key=",")
+        self.weekly_item = rumps.MenuItem("This week's summary\u2026", callback=self.show_week)
+        self.settings_item = rumps.MenuItem("Settings\u2026", callback=lambda _: send("settings"), key=",")
         self.quit_item = rumps.MenuItem("Quit Plumbline", callback=self.quit, key="q")
         for item in (self.status_item, self.detail_item, self.today_item, self.sitting_item):
             item.set_callback(None)
@@ -178,7 +197,7 @@ class PlumblineMenu(rumps.App):
         if time.time() - state.get("ts", 0) > 15:
             self.set_icon(ICONS / "waiting.png")
             self.set_title("")
-            self.status_item.title = "Plumbline not responding"
+            rich(self.status_item, "Plumbline not responding", 14, 0.4)
             return
         self.state = state
         status = state.get("status", "waiting")
@@ -196,18 +215,20 @@ class PlumblineMenu(rumps.App):
         else:
             self.set_title("" if pct is None or not self.show_pct else f"{pct:.0f}%")
 
-        self.status_item.title = state.get("label", "")
+        rich(self.status_item, state.get("label", ""), 15, 0.5, STATUS_RGB.get(status))
         detail = state.get("tip") or ""
         if status in ("good", "check") and state.get("streak_s", 0) >= 60:
-            detail = f"Streak {fmt(state['streak_s'])} - {detail}" if detail else f"Streak {fmt(state['streak_s'])}"
+            detail = f"Streak {fmt(state['streak_s'])} \u00b7 {detail}" if detail else f"Streak {fmt(state['streak_s'])}"
         elif status == "paused" and state.get("pause_until"):
             detail = "Until " + time.strftime("%a %H:%M", time.localtime(state["pause_until"]))
         silence = state.get("silence")
         if silence and silence != "Muted":
             detail = f"{detail} ({silence.lower()})" if detail else silence
-        self.detail_item.title = detail or " "
-        self.today_item.title = "Today: " + ("--" if pct is None else f"{pct:.0f}% good posture")
-        self.sitting_item.title = f"Sitting {fmt(state.get('sit_s', 0))} - break at {fmt(state.get('break_s', 0))}"
+        rich(self.detail_item, detail.replace(" - ", " \u2013 ") or " ")
+        hide(self.detail_item, not detail)
+        rich(self.today_item, "Today: " + ("not enough data yet" if pct is None else f"{pct:.0f}% good posture"), secondary=True)
+        rich(self.sitting_item, f"Sitting {fmt(state.get('sit_s', 0))} \u00b7 break at {fmt(state.get('break_s', 0))}", secondary=True)
+        hide(self.sitting_item, status in ("paused", "waiting", "nocam"))
 
         cameras = sorted(state.get("cameras", {}).items(), key=lambda kv: int(kv[0]))
         signature = tuple(cameras)
@@ -220,13 +241,14 @@ class PlumblineMenu(rumps.App):
         for item, (index, name) in zip(self.camera_items[1:], cameras):
             in_use = current is not None and int(index) == int(current)
             item.state = int(not auto and in_use)
-            item.title = f"{name}  (in use)" if in_use else name
+            item.title = f"{name} \u00b7 in use" if in_use else name
 
         paused = bool(state.get("paused"))
         self.window_item.title = "Hide mini screen" if state.get("window_visible") else "Show mini screen"
-        self.resume_item.set_callback((lambda _: send("resume")) if paused else None)
-        self.pause30_item.set_callback(None if paused and state.get("paused") == "locked" else (lambda _: send("pause", minutes=30)))
-        self.calibrate_item.set_callback(None if paused or status in ("waiting", "nocam") else (lambda _: send("calibrate")))
+        hide(self.resume_item, not paused or state.get("paused") == "locked")
+        hide(self.pause30_item, paused)
+        hide(self.pause_tomorrow_item, paused)
+        hide(self.calibrate_item, paused or status in ("waiting", "nocam"))
         self.mute_item.state = int(bool(state.get("muted")))
         self.gopro_item.state = int(bool(state.get("gopro_screen")))
         self.login_item.state = int(bool(state.get("login")))
