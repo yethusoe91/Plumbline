@@ -33,19 +33,45 @@ import numpy as np
 
 APP_NAME = "Plumbline"
 WINDOW = "Plumbline"
+SYSTEM = platform.system()
+FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = Path(__file__).resolve().parent
-MODELS_DIR = ROOT / "models"
-SOUNDS_DIR = ROOT / "sounds"
-DEFAULT_CONFIG_PATH = ROOT / "config.json"
-HISTORY_PATH = ROOT / "history.json"
-LOCK_PATH = ROOT / ".plumbline.lock"
-STATE_PATH = ROOT / ".state.json"
-COMMAND_PATH = ROOT / ".commands.jsonl"
-MENUBAR_ICONS = ROOT / "menubar_icons"
-APP_BUNDLE = Path.home() / "Applications" / "Plumbline.app"
+
+
+def data_home() -> Path:
+    override = os.environ.get("PLUMBLINE_HOME")
+    if override:
+        return Path(override).expanduser()
+    if not FROZEN:
+        return ROOT
+    if SYSTEM == "Darwin":
+        return Path.home() / "Library" / "Application Support" / APP_NAME
+    if SYSTEM == "Windows":
+        return Path(os.environ.get("APPDATA", str(Path.home()))) / APP_NAME
+    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "plumbline"
+
+
+def app_bundle() -> Path:
+    exe = Path(sys.executable).resolve()
+    if FROZEN and len(exe.parents) > 2 and exe.parents[2].suffix == ".app":
+        return exe.parents[2]
+    return Path.home() / "Applications" / "Plumbline.app"
+
+
+DATA = data_home()
+DATA.mkdir(parents=True, exist_ok=True)
+BUNDLED_MODELS_DIR = ROOT / "models"
+MODELS_DIR = DATA / "models"
+SOUNDS_DIR = DATA / "sounds"
+DEFAULT_CONFIG_PATH = DATA / "config.json"
+HISTORY_PATH = DATA / "history.json"
+LOCK_PATH = DATA / ".plumbline.lock"
+STATE_PATH = DATA / ".state.json"
+COMMAND_PATH = DATA / ".commands.jsonl"
+MENUBAR_ICONS = DATA / "menubar_icons"
+APP_BUNDLE = app_bundle()
 LOGIN_AGENT_ID = "com.plumbline.login"
 LOGIN_AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LOGIN_AGENT_ID}.plist"
-SYSTEM = platform.system()
 CAMERA_HINT = (
     "Check: GoPro Webcam app shows the camera as connected; "
     + ("macOS camera permission is granted to your terminal app (System Settings > Privacy & Security > Camera)." if SYSTEM == "Darwin" else "no other app is using the camera.")
@@ -616,6 +642,9 @@ def silenced_stderr():
 
 def ensure_model(name: str) -> Path:
     url = MODEL_URLS[name]
+    bundled = BUNDLED_MODELS_DIR / Path(url).name
+    if bundled.exists() and bundled.stat().st_size > 0:
+        return bundled
     path = MODELS_DIR / Path(url).name
     if path.exists() and path.stat().st_size > 0:
         return path
@@ -3270,7 +3299,8 @@ class App:
             return
         try:
             make_menubar_icons()
-            self.menubar = subprocess.Popen([sys.executable, str(ROOT / "menubar.py"), "--parent", str(os.getpid())])
+            entry = ["--menubar"] if FROZEN else [str(ROOT / "menubar.py")]
+            self.menubar = subprocess.Popen([sys.executable, *entry, "--parent", str(os.getpid()), "--data", str(DATA)])
         except OSError as exc:
             print(f"[menubar] failed to start: {exc}", file=sys.stderr)
             self.menubar = None

@@ -37,6 +37,13 @@ STATUS_RGB = {
 }
 
 
+def use_data(folder: Path) -> None:
+    global STATE_PATH, COMMAND_PATH, ICONS
+    STATE_PATH = folder / ".state.json"
+    COMMAND_PATH = folder / ".commands.jsonl"
+    ICONS = folder / "menubar_icons"
+
+
 def rich(item, text: str, size: float = 13, weight: float = 0.0, rgb=None, secondary: bool = False) -> None:
     if rgb is not None:
         color = NSColor.colorWithSRGBRed_green_blue_alpha_(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1.0)
@@ -217,7 +224,9 @@ class PlumblineMenu(rumps.App):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--parent", type=int, default=0)
+    parser.add_argument("--data", type=Path, default=ROOT)
     args = parser.parse_args()
+    use_data(args.data)
     NSApplication.sharedApplication().setActivationPolicy_(ACCESSORY_POLICY)
     PlumblineMenu(args.parent).run()
 

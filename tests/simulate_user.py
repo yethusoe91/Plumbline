@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import sys
 import tempfile
 import time as real_time
@@ -655,6 +656,30 @@ def build_scenario() -> None:
         check(bob[3] > 200 and abs(int(bob[1]) - P.C_GOOD[1]) < 20 and dark[22, 18][3] == 0 and dark[10, 18][3] > 0 and light[4, 18][0] < 60, "native icon: bob filled by status color, white outline when paused")
 
     at(t + 45.5, native_icon_check)
+
+    def packaged_paths_check():
+        saved = (P.FROZEN, os.environ.pop("PLUMBLINE_HOME", None), P.BUNDLED_MODELS_DIR, P.MODELS_DIR)
+        try:
+            P.FROZEN = True
+            home = P.data_home()
+            want = Path.home() / "Library" / "Application Support" / "Plumbline" if P.SYSTEM == "Darwin" else home
+            P.FROZEN = False
+            dev = P.data_home()
+            os.environ["PLUMBLINE_HOME"] = str(WORK / "elsewhere")
+            env = P.data_home()
+            bundled = WORK / "bundled_models"
+            bundled.mkdir(exist_ok=True)
+            (bundled / "pose_landmarker_lite.task").write_bytes(b"x")
+            P.BUNDLED_MODELS_DIR, P.MODELS_DIR = bundled, WORK / "no_models"
+            model = P.ensure_model("lite")
+        finally:
+            P.FROZEN, home_env, P.BUNDLED_MODELS_DIR, P.MODELS_DIR = saved
+            os.environ.pop("PLUMBLINE_HOME", None)
+            if home_env is not None:
+                os.environ["PLUMBLINE_HOME"] = home_env
+        check(home == want and dev == P.ROOT and env == WORK / "elsewhere" and model.parent == bundled, "packaged app keeps data in Application Support and uses the bundled model")
+
+    at(t + 45.6, packaged_paths_check)
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
     capture("19b_recalibrate_button", t + 38.4)
