@@ -611,7 +611,7 @@ def build_scenario() -> None:
     at(t + 31.5, click_action("set:alerts.slouch_alert_s:+"))
     at(t + 32, lambda: check(SIM.app.config["alerts"]["slouch_alert_s"] == 15, "Settings + raises the chime delay to 15 s"))
     at(t + 32.2, click_action("set:sensitivity:=high"))
-    at(t + 32.6, lambda: check(abs(SIM.app.config["posture"]["neck_drop_warn"] - 0.07) < 1e-6, "Sensitivity High tightens the thresholds"))
+    at(t + 32.6, lambda: check(abs(SIM.app.config["posture"]["neck_drop_warn"] - 0.084) < 1e-6, "Sensitivity High tightens the thresholds"))
     at(t + 32.8, click_action("set:sensitivity:=normal"))
     at(t + 32.85, click_action("set:sound_style:=music_box"))
     at(t + 32.9, lambda: check(SIM.app.config["alerts"]["sound"] == "music_box" and SIM.spawned[-1][1][1].endswith("music_box_slouch.wav"), "picking Music box saves it and plays a preview"))
@@ -737,7 +737,15 @@ def main() -> None:
     patch()
     cfg = copy.deepcopy(P.DEFAULT_CONFIG)
     cfg["calibration"]["baselines"] = {}
-    SIM.check(cfg["alerts"]["slouch_alert_s"] == 20, "default chime delay is 20 s")
+    SIM.check(cfg["alerts"]["slouch_alert_s"] == 30, "default chime delay is 30 s")
+    SIM.check(cfg["alerts"]["break_after_min"] == 30, "default stand-up reminder is 30 min")
+    w = P.StillWatch(90)
+    still = P.Metrics(mid_x=0.5, ear_y=0.4, shoulder_y=0.7)
+    for t in range(0, 1500, 10):
+        w.update(still, t)
+    fired = w.due(1500, 1500)
+    w.update(P.Metrics(mid_x=0.56, ear_y=0.4, shoulder_y=0.7), 1510)
+    SIM.check(fired and not w.due(1520, 1500), "still 25 min fires once, a real move resets it")
     cam = copy.deepcopy(cfg["camera"])
     phone_names = {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera", 2: "Yethu's iPhone Camera"}
     SIM.check(P.resolve_camera(cam, 6, phone_names) == 2, "Auto picks the iPhone (not Desk View, not FaceTime) when no GoPro")

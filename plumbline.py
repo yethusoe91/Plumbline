@@ -80,7 +80,7 @@ DEFAULT_CONFIG = {
         "sensitivity": "normal",
         "look_down_warn": 0.08,
         "look_down_bad": 0.14,
-        "neck_drop_warn": 0.10,
+        "neck_drop_warn": 0.12,
         "neck_drop_bad": 0.20,
         "lean_in_warn": 0.10,
         "lean_in_bad": 0.20,
@@ -95,17 +95,18 @@ DEFAULT_CONFIG = {
     "alerts": {
         "muted": False,
         "sound": "bubbles",
-        "slouch_alert_s": 20,
+        "slouch_alert_s": 30,
         "slouch_grace_s": 2.0,
         "repeat_s": 60,
         "border_pulse": True,
         "notify_on_slouch": False,
         "notify_on_break": True,
-        "break_after_min": 45,
+        "break_after_min": 30,
         "break_repeat_min": 5,
         "away_reset_s": 90,
         "auto_pause_on_lock": True,
         "eye_break_min": 20,
+        "still_min": 25,
         "eye_break_s": 20,
         "streak_toast_min": 20,
         "mute_during_calls": True,
@@ -664,6 +665,9 @@ SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
 GUESS_WIDTH = 0.85
 TURNED_WIDTH = 0.6
+STRIP_MIN_SLOTS = 12
+STILL_MOVE = 0.04
+RELEASE = 0.8
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 CALIB_MAX_SPREAD = 0.03
@@ -849,38 +853,65 @@ def grade(value: float, warn: float, bad: float) -> int:
     return GOOD
 
 
-def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str) -> Assessment:
+def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str, sticky: Optional[str] = None) -> Assessment:
+    def rate(value: float, warn: float, bad: float, issue: str) -> int:
+        k = RELEASE if issue == sticky else 1.0
+        return grade(value, warn * k, bad * k)
+
     checks: list[tuple[str, str, str, int, str]] = []
     base = baseline or {}
     neck_change = None
     if view == "side":
         delta = m.side_angle - base.get("side_angle", p["side_angle_default"])
-        checks.append(("Chin back - ears over shoulders", "Head fwd", f"{delta:+.0f}{DEG}", grade(delta, p["side_angle_warn"], p["side_angle_bad"]), "forward_head"))
+        checks.append(("Chin back - ears over shoulders", "Head fwd", f"{delta:+.0f}{DEG}", rate(delta, p["side_angle_warn"], p["side_angle_bad"], "forward_head"), "forward_head"))
     else:
         if base.get("head_pitch") is not None and m.head_pitch is not None:
             down = m.head_pitch - base["head_pitch"]
-            checks.append(("Lift your phone to eye level", "Looking down", f"{down * 100:+.0f}", grade(down, p["look_down_warn"], p["look_down_bad"]), "phone"))
+            checks.append(("Lift your phone to eye level", "Looking down", f"{down * 100:+.0f}", rate(down, p["look_down_warn"], p["look_down_bad"], "phone"), "phone"))
         if base.get("neck_ratio") and m.neck_ratio is not None:
             drop = 1 - m.neck_ratio / base["neck_ratio"]
             neck_change = -drop * 100
-            checks.append(("Chin back, lift your head", "Neck", f"{neck_change:+.0f}%", grade(drop, p["neck_drop_warn"], p["neck_drop_bad"]), "neck"))
+            checks.append(("Chin back, lift your head", "Neck", f"{neck_change:+.0f}%", rate(drop, p["neck_drop_warn"], p["neck_drop_bad"], "neck"), "neck"))
         if base.get("shoulder_width") and m.shoulder_width is not None:
             lean = m.shoulder_width / base["shoulder_width"] - 1
-            checks.append(("Sit back - too close to screen", "Lean-in", f"{lean * 100:+.0f}%", grade(lean, p["lean_in_warn"], p["lean_in_bad"]), "lean"))
+            checks.append(("Sit back - too close to screen", "Lean-in", f"{lean * 100:+.0f}%", rate(lean, p["lean_in_warn"], p["lean_in_bad"], "lean"), "lean"))
         if m.shoulder_tilt is not None:
             delta = m.shoulder_tilt - base.get("shoulder_tilt", 0.0)
             tip = f"Level shoulders - {side_word(delta)} is low"
-            checks.append((tip, "Shoulders", f"{abs(delta):.0f}{DEG}", grade(abs(delta), p["shoulder_tilt_warn"], p["shoulder_tilt_bad"]), "shoulders"))
+            checks.append((tip, "Shoulders", f"{abs(delta):.0f}{DEG}", rate(abs(delta), p["shoulder_tilt_warn"], p["shoulder_tilt_bad"], "shoulders"), "shoulders"))
         if m.head_roll is not None:
             delta = m.head_roll - base.get("head_roll", 0.0)
             tip = f"Straighten head - tilting {side_word(delta)}"
-            checks.append((tip, "Head tilt", f"{abs(delta):.0f}{DEG}", grade(abs(delta), p["head_roll_warn"], p["head_roll_bad"]), "head_tilt"))
+            checks.append((tip, "Head tilt", f"{abs(delta):.0f}{DEG}", rate(abs(delta), p["head_roll_warn"], p["head_roll_bad"], "head_tilt"), "head_tilt"))
 
     rows = [MetricRow(label, value, level) for _, label, value, level, _ in checks]
     worst = max(checks, key=lambda c: c[3], default=None)
     if worst is None or worst[3] == GOOD:
         return Assessment(GOOD, "Nice and upright", rows, neck_change=neck_change)
     return Assessment(worst[3], worst[0], rows, issue=worst[4], sub_tip=ISSUE_SUB_TIPS[worst[4]], neck_change=neck_change)
+
+
+class StillWatch:
+    def __init__(self, away_s: float):
+        self.away_s = away_s
+        self.anchor: Optional[tuple] = None
+        self.since: Optional[float] = None
+        self.seen = 0.0
+
+    def update(self, m, now: float) -> None:
+        if m is None or m.ear_y is None or m.shoulder_y is None or m.mid_x is None:
+            return
+        point = (m.mid_x, m.ear_y, m.shoulder_y)
+        away = now - self.seen > self.away_s
+        self.seen = now
+        if away or self.anchor is None or max(abs(a - b) for a, b in zip(point, self.anchor)) > STILL_MOVE:
+            self.anchor, self.since = point, now
+
+    def due(self, now: float, limit_s: float) -> bool:
+        if limit_s <= 0 or self.since is None or now - self.seen > self.away_s or now - self.since < limit_s:
+            return False
+        self.since = now
+        return True
 
 
 class StatusFilter:
@@ -1461,6 +1492,7 @@ class HudState:
     unsure: bool = False
     calibrated_at: Optional[str] = None
     on_call: bool = False
+    checks: list = field(default_factory=list)
 
 
 class Hud:
@@ -2308,13 +2340,16 @@ class Hud:
             sub, sub_color = EDGE_TIP, C_DIM
         if mode in ("live", "slouch") and st.calibrated and st.calibrating_left is None and st.break_s > 0 and st.sit_s >= st.break_s and mode != "slouch":
             tip, tip_color = f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", C_CHECK
+        stats = mode == "live" and not right_value and st.calibrated and st.calibrating_left is None
         self.box(canvas, x0, y0, x1, y1, 16, bg)
         self.status_badge(canvas, badge, x0 + 40, y0 + 46, 22, color, "pause" if mode == "paused" else None)
-        self.text(canvas, label, x0 + 74, y0 + 66, 52, color, 3, max_w=(x1 - x0) - 74 - (190 if right_value else 24))
-        self.text(canvas, tip, x0 + 22, y0 + 104, 19, tip_color, 2, max_w=x1 - x0 - 44 - (0 if not right_value else 150))
+        self.text(canvas, label, x0 + 74, y0 + 66, 52, color, 3, max_w=(x1 - x0) - 74 - (270 if stats else 190 if right_value else 24))
+        self.text(canvas, tip, x0 + 22, y0 + 104, 19, tip_color, 2, max_w=x1 - x0 - 44 - (250 if stats else 150 if right_value else 0))
         if sub:
             self.text(canvas, sub, x0 + 22, y0 + 126, 13, sub_color, 1, max_w=x1 - x0 - 200)
-        if mode == "live" and not right_value and st.calibrated and st.calibrating_left is None and st.calibrated_at:
+        if stats:
+            self.hero_stats(canvas, st, x1 - 22, y0 + 20, y1)
+        if stats and st.calibrated_at:
             self.text(canvas, calibrated_note(st.calibrated_at), x1 - 22, y1 - 16, 11, C_DIM, 1, align="right")
         if mode == "eye" and st.eye_left is not None:
             cx, cy, r = x1 - 64, (y0 + y1) / 2, 40
@@ -2327,31 +2362,58 @@ class Hud:
             self.text(canvas, right_label, x1 - 22, y0 + 34, 11, C_SLOUCH_SOFT if mode == "slouch" else C_DIM, 2, align="right")
             self.text(canvas, right_value, x1 - 22, y0 + 92, 52, (255, 255, 255), 3, align="right")
 
+    def hero_stats(self, canvas, st: HudState, right, top, bottom) -> None:
+        ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
+        sit_color = C_TEXT if ratio < 0.85 else C_CHECK if ratio < 1 else C_BAD
+        cols = ((f"SITTING / {int(st.break_s // 60)} M", fmt_duration(st.sit_s), sit_color, True), ("GOOD STREAK", fmt_duration(st.streak_s), C_TEXT, False))
+        x = right
+        for label, value, color, note in cols:
+            w = 104
+            self.text(canvas, label, x, top + 14, 11, C_DIM, 2, align="right")
+            self.text(canvas, value, x, top + 52, 30, color, 3, align="right")
+            if note:
+                self.box(canvas, x - w, top + 62, x, top + 66, 2, C_TRACK)
+                fill = w * min(1.0, ratio)
+                if fill > 3:
+                    self.box(canvas, x - w, top + 62, x - w + fill, top + 66, 2, sit_color)
+            x -= w + 28
+
     def stat_tiles(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
         gap = 10
         w = (x1 - x0 - 2 * gap) / 3
         a0, a1 = x0, x0 + w
         pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
-        self.tile(canvas, a0, y0, a1, y1, "TODAY", pct_text, pct_color(st.today_pct) if st.today_pct is not None else C_TEXT)
-        if st.today_pct is None:
-            self.text(canvas, "needs 1 min at desk", a0 + 14, y1 - 12, 11, C_DIM, 1)
-        elif st.yesterday_pct is not None:
+        note = None
+        if st.today_pct is not None and st.yesterday_pct is not None:
             diff = round(st.today_pct - st.yesterday_pct)
-            note = "same as yesterday" if diff == 0 else f"{'+' if diff > 0 else '-'}{abs(diff)} vs yesterday"
-            self.text(canvas, note, a0 + 14, y1 - 12, 11, C_GOOD if diff > 0 else C_DIM if diff == 0 else C_CHECK, 2)
+            note = "same as yday" if diff == 0 else f"{'+' if diff > 0 else '-'}{abs(diff)} vs yday"
+        self.tile(canvas, a0, y0, a1, y1, "TODAY GOOD", pct_text, pct_color(st.today_pct) if st.today_pct is not None else C_TEXT, note)
+        bx0, bx1 = a0 + 14, a1 - 14
+        self.box(canvas, bx0, y1 - 16, bx1, y1 - 11, 2.5, C_TRACK)
+        if st.today_pct is None:
+            self.text(canvas, "needs 1 min at desk", a0 + 14, y1 - 24, 11, C_DIM, 1)
+        elif st.today_pct > 0:
+            self.box(canvas, bx0, y1 - 16, bx0 + max(5, (bx1 - bx0) * st.today_pct / 100), y1 - 11, 2.5, pct_color(st.today_pct))
+        gx = bx0 + (bx1 - bx0) * 0.8
+        self.box(canvas, gx - 1, y1 - 20, gx + 1, y1 - 7, 1, C_TEXT)
+        self.text(canvas, "80% goal", gx, y1 - 24, 10, C_DIM, 1, align="center")
         b0 = a1 + gap
-        self.tile(canvas, b0, y0, b0 + w, y1, "GOOD STREAK", fmt_duration(st.streak_s))
-        best = float(st.today.get("best_streak_s", 0))
-        if best >= 60:
-            self.text(canvas, f"best today {fmt_duration(max(best, st.streak_s))}", b0 + 14, y1 - 12, 11, C_DIM, 1)
-        c0 = b0 + w + gap
-        ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
-        sit_color = C_TEXT if ratio < 0.85 else C_CHECK if ratio < 1 else C_BAD
-        self.tile(canvas, c0, y0, x1, y1, "SITTING", fmt_duration(st.sit_s), sit_color, f"/ {int(st.break_s // 60)} m")
-        self.box(canvas, c0 + 14, y1 - 16, x1 - 14, y1 - 11, 2.5, C_TRACK)
-        fill = (x1 - 14 - c0 - 14) * min(1.0, ratio)
-        if fill > 3:
-            self.box(canvas, c0 + 14, y1 - 16, c0 + 14 + fill, y1 - 11, 2.5, sit_color)
+        b1 = b0 + w
+        self.box(canvas, b0, y0, b1, y1, 12, C_TILE)
+        self.text(canvas, "TOP ISSUE TODAY", b0 + 14, y0 + 21, 12, C_DIM, 2, max_w=w - 28)
+        if st.top_issue:
+            issue, hour = st.top_issue
+            self.text(canvas, ISSUE_NAMES[issue], b0 + 14, y0 + 52, 17, C_TEXT, 3, max_w=w - 28)
+            if hour is not None:
+                self.text(canvas, f"mostly around {hour:02d}:00", b0 + 14, y1 - 14, 12, C_DIM, 1, max_w=w - 28)
+        else:
+            self.text(canvas, "Nothing yet", b0 + 14, y0 + 52, 17, C_DIM, 3)
+        c0 = b1 + gap
+        today = st.today
+        alerts = int(today.get("slouch_alerts", 0))
+        self.tile(canvas, c0, y0, x1, y1, "ALERTS", str(alerts), C_TEXT)
+        breaks, eyes = int(today.get("breaks", 0)), int(today.get("eye_breaks", 0))
+        self.text(canvas, f"{breaks} break{'s' if breaks != 1 else ''} {DOT} {eyes} eye break{'s' if eyes != 1 else ''}", c0 + 14, y1 - 14, 12, C_DIM, 1, max_w=x1 - c0 - 28)
 
     def week_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
@@ -2375,53 +2437,51 @@ class Hud:
                     self.text(canvas, f"{pct:.0f}", bx + bw / 2, bt + 15, 11, C_INK, 3, align="center")
             self.text(canvas, "Today" if today else day.strftime("%a")[:2], bx + bw / 2, y1 - 9, 10, C_TEXT if today else C_DIM, 2 if today else 1, align="center")
 
-    def issue_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
-        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
-        self.text(canvas, "MOST COMMON ISSUE TODAY", x0 + 14, y0 + 22, 11, C_DIM, 2, max_w=x1 - x0 - 28)
-        if st.top_issue:
-            issue, hour = st.top_issue
-            self.text(canvas, ISSUE_NAMES[issue], x0 + 14, y0 + 56, 19, C_TEXT, 3, max_w=x1 - x0 - 28)
-            if hour is not None:
-                self.text(canvas, f"Mostly around {hour:02d}:00", x0 + 14, y0 + 78, 12, C_DIM, 1)
-        else:
-            self.text(canvas, "Nothing yet", x0 + 14, y0 + 56, 19, C_DIM, 3)
-        today = st.today
-        stats = ((str(int(today.get("slouch_alerts", 0))), "alerts"), (str(int(today.get("breaks", 0))), "breaks"), (str(int(today.get("eye_breaks", 0))), "eye breaks"))
-        cw = (x1 - x0 - 28) / 3
-        for i, (value, name) in enumerate(stats):
-            cx = x0 + 14 + i * cw
-            self.text(canvas, value, cx, y1 - 28, 20, C_TEXT, 3)
-            self.text(canvas, name, cx, y1 - 11, 11, C_DIM, 1)
-
-    def strip_card(self, canvas, st: HudState, x0, y0, x1, y1, live_color) -> None:
+    def strip_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
         ix0, ix1 = x0 + 14, x1 - 14
         totals = [sum(slot) for slot in st.slots]
-        desk = sum(totals)
-        good = sum(slot[0] for slot in st.slots)
+        n = len(st.slots)
+        used = [i for i, t in enumerate(totals) if t >= 60]
+        first = min(used[0], n - STRIP_MIN_SLOTS) if used else n - STRIP_MIN_SLOTS
+        first = max(0, first)
+        shown = st.slots[first:]
+        desk = sum(sum(slot) for slot in shown)
+        good = sum(slot[0] for slot in shown)
         hours, minutes = divmod(int(desk // 60), 60)
         desk_text = f"{hours} h {minutes:02d} m" if hours else f"{minutes} m"
         right = f"{desk_text} at desk"
         if desk >= 60:
             right += f" {DOT} {100 * good / desk:.0f}% good"
-        self.text(canvas, "LAST 24 H", ix0, y0 + 22, 11, C_DIM, 2)
-        self.text(canvas, right, ix1, y0 + 22, 11, C_SOFT, 1, align="right")
-        gap = 2
-        n = len(st.slots)
-        bw = (ix1 - ix0 - gap * (n - 1)) / n
-        bottom = y1 - 28
-        for i, slot in enumerate(st.slots):
-            bx0 = ix0 + i * (bw + gap)
-            if i == n - 1 and live_color is not None:
-                color, height = live_color, 40
-            elif totals[i] < 60:
-                color, height = C_LINE, 4
-            else:
-                color, height = COLOR[int(np.argmax(slot))], 40
-            self.box(canvas, bx0, bottom - height, bx0 + bw, bottom, 2, color)
         now = dt.datetime.now()
-        for i in (0, 12, 24, 36):
-            moment = now - dt.timedelta(minutes=30 * (n - 1 - i))
+        start = now - dt.timedelta(minutes=30 * (n - 1 - first))
+        start_text = f"{start.hour:02d}:{0 if start.minute < 30 else 30:02d}"
+        self.text(canvas, f"SINCE {start_text}", ix0, y0 + 22, 11, C_DIM, 2)
+        self.text(canvas, right, ix1, y0 + 22, 11, C_SOFT, 1, align="right")
+        m = len(shown)
+        gap = 3 if m > 24 else 6
+        bw = (ix1 - ix0 - gap * (m - 1)) / m
+        top, bottom = y0 + 40, y1 - 28
+        full = bottom - top
+        for i, slot in enumerate(shown):
+            bx0 = ix0 + i * (bw + gap)
+            total = sum(slot)
+            if total < 60:
+                self.box(canvas, bx0, bottom - 4, bx0 + bw, bottom, 2, C_LINE)
+                continue
+            height = max(6.0, full * min(1.0, total / 1800))
+            self.box(canvas, bx0, bottom - height, bx0 + bw, bottom, 3, C_TRACK)
+            yb = bottom
+            for level, part in ((GOOD, slot[0]), (WARN, slot[1]), (BAD, slot[2])):
+                h = height * part / total
+                if h >= 1:
+                    self.box(canvas, bx0, yb - h, bx0 + bw, yb, 2, COLOR[level])
+                    yb -= h
+        if desk < 60:
+            self.text(canvas, "Your sitting time shows here, colored by posture", (ix0 + ix1) / 2, (top + bottom) / 2, 13, C_DIM, 1, align="center")
+        step = max(1, m // 4)
+        for i in range(0, m - step // 2, step):
+            moment = now - dt.timedelta(minutes=30 * (m - 1 - i))
             self.text(canvas, f"{moment.hour:02d}:{0 if moment.minute < 30 else 30:02d}", ix0 + i * (bw + gap), y1 - 10, 10, C_DIM, 1)
         self.text(canvas, "now", ix1, y1 - 10, 10, C_TEXT, 1, align="right")
 
@@ -2469,6 +2529,22 @@ class Hud:
         self.text(canvas, "Switch camera", (bx0 + bx1) / 2, (by0 + by1) / 2 + 5, 14, C_TEXT, 2, align="center")
         self._register(bx0, by0, bx1, by1, "camera_menu")
 
+    def now_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        self.text(canvas, "RIGHT NOW", x0 + 14, y0 + 22, 11, C_DIM, 2)
+        self.text(canvas, "vs ghost", x1 - 14, y0 + 22, 10, C_DIM, 1, align="right")
+        if not st.checks:
+            self.text(canvas, "Shows when you're in view", x0 + 14, (y0 + y1) / 2 + 12, 13, C_DIM, 1, max_w=x1 - x0 - 28)
+            return
+        rows = st.checks
+        row_h = (y1 - y0 - 36) / len(rows)
+        for i, row in enumerate(rows):
+            cy = y0 + 32 + i * row_h + row_h / 2
+            color = COLOR[row.level] if row.level != GOOD else C_GOOD
+            cv2.circle(canvas, (self.X(x0 + 19), self.Y(cy)), self.L(4), color, -1, cv2.LINE_AA)
+            self.text(canvas, row.label, x0 + 32, cy + 5, 13, C_SOFT if row.level == GOOD else C_TEXT, 2)
+            self.text(canvas, row.value, x1 - 14, cy + 5, 13, C_SOFT if row.level == GOOD else color, 2, align="right")
+
     def up_next_card(self, canvas, st: HudState, mode: str, x0, y0, x1, y1) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
         self.text(canvas, "UP NEXT", x0 + 14, y0 + 22, 11, C_DIM, 2)
@@ -2492,20 +2568,22 @@ class Hud:
             ]
             if not st.sound_on and st.sound_note != "Muted":
                 rows.append(("Chimes", st.sound_note, C_CHECK))
-        row_h = (y1 - y0 - 40) / max(2, len(rows))
+        row_h = (y1 - y0 - 32) / max(2, len(rows))
         for i, (label, value, color) in enumerate(rows):
-            ry = y0 + 36 + i * row_h
+            ry = y0 + 30 + i * row_h
             if i:
                 cv2.line(canvas, (self.X(x0 + 14), self.Y(ry)), (self.X(x1 - 14), self.Y(ry)), C_LINE, 1, cv2.LINE_AA)
-            self.text(canvas, label, x0 + 14, ry + row_h / 2 + 6, 15, C_SOFT, 2)
-            self.text(canvas, value, x1 - 14, ry + row_h / 2 + 6, 15, color, 2, align="right")
+            self.text(canvas, label, x0 + 14, ry + row_h / 2 + 5, 14, C_SOFT, 2)
+            self.text(canvas, value, x1 - 14, ry + row_h / 2 + 5, 14, color, 2, align="right")
 
     def dashboard(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float) -> None:
         self.hero(canvas, st, mode, 20, 64, 650, 200)
         self.stat_tiles(canvas, st, 20, 210, 650, 304)
-        self.week_card(canvas, st, 20, 314, 330, 452)
-        self.issue_card(canvas, st, 340, 314, 650, 452)
-        self.strip_card(canvas, st, 20, 462, 650, 580, self.level_color if st.level is not None and mode in ("live", "slouch") else None)
+        if sum(1 for _, pct in st.week if pct is not None) >= 2:
+            self.week_card(canvas, st, 20, 314, 300, 580)
+            self.strip_card(canvas, st, 310, 314, 650, 580)
+        else:
+            self.strip_card(canvas, st, 20, 314, 650, 580)
         self.camera_tile(canvas, frame, landmarks, st, mode, min_vis, 660, 64, 1004, 322)
         live = mode in ("live", "slouch") and st.calibrating_left is None
         ask = None
@@ -2517,8 +2595,11 @@ class Hud:
         if not st.demo and self.coach_alpha < 0.99:
             if st.framing == "shoulders" and st.framing_s >= CAMERA_TIP_AFTER_S and mode == "live":
                 self.camera_tip_card(canvas, st, 660, 332, 1004, card_y1)
+            elif ask or mode == "paused":
+                self.up_next_card(canvas, st, mode, 660, 332, 1004, card_y1) if mode == "paused" else self.now_card(canvas, st, 660, 332, 1004, card_y1)
             else:
-                self.up_next_card(canvas, st, mode, 660, 332, 1004, card_y1)
+                self.now_card(canvas, st, 660, 332, 1004, 476)
+                self.up_next_card(canvas, st, mode, 660, 486, 1004, 580)
         issue = None if st.demo else self.coach_last
         alpha = 1.0 if st.demo else self.coach_alpha
         if alpha > 0.01 and (st.demo or self.coach_last is not None):
@@ -2544,25 +2625,25 @@ class Hud:
                 self.text(canvas, row["label"], x0 + 4, y + 22, 11, C_DIM, 2)
                 ys[col] = y + 30
                 continue
-            h = 44.0
+            h = 40.0
             if kind == "action":
                 self.compact_button(canvas, x0, y, x1, y + h, row["label"], row["action"])
-                ys[col] = y + h + 6
+                ys[col] = y + h + 4
                 continue
             self.box(canvas, x0, y, x1, y + h, 10, C_TILE)
-            self.text(canvas, row["label"], x0 + 14, y + 27, 14, C_TEXT, 2, max_w=(x1 - x0) * 0.5)
+            self.text(canvas, row["label"], x0 + 14, y + 25, 14, C_TEXT, 2, max_w=(x1 - x0) * 0.5)
             if kind == "toggle":
                 on = bool(row["value"])
                 tx1, tx0 = x1 - 14, x1 - 60
-                self.box(canvas, tx0, y + 11, tx1, y + 33, 11, C_GOOD if on else C_LINE)
+                self.box(canvas, tx0, y + 9, tx1, y + 31, 11, C_GOOD if on else C_LINE)
                 knob = tx1 - 11 if on else tx0 + 11
-                cv2.circle(canvas, (self.X(knob), self.Y(y + 22)), self.L(8.5), (255, 255, 255) if on else C_SOFT, -1, cv2.LINE_AA)
+                cv2.circle(canvas, (self.X(knob), self.Y(y + 20)), self.L(8.5), (255, 255, 255) if on else C_SOFT, -1, cv2.LINE_AA)
                 if self._hovered(x0, y, x1, y + h):
                     self.box(canvas, x0, y, x1, y + h, 10, C_TRACK, 1)
                 self._register(x0, y, x1, y + h, row["action"])
             elif kind == "stepper":
                 self.compact_button(canvas, x1 - 52, y + 6, x1 - 10, y + h - 6, "+", row["action"] + ":+", C_TRACK)
-                self.text(canvas, row["value"], x1 - 100, y + 28, 15, C_TEXT, 2, align="center")
+                self.text(canvas, row["value"], x1 - 100, y + 26, 15, C_TEXT, 2, align="center")
                 self.compact_button(canvas, x1 - 190, y + 6, x1 - 148, y + h - 6, "-", row["action"] + ":-", C_TRACK)
             elif kind == "segment":
                 ox = x1 - 10
@@ -2572,10 +2653,10 @@ class Hud:
                     hovered = self._hovered(bx0, y + 7, ox, y + h - 7)
                     if selected or hovered:
                         self.box(canvas, bx0, y + 7, ox, y + h - 7, 8, C_TRACK if selected else C_LINE)
-                    self.text(canvas, label, bx0 + w / 2, y + 27, 12, C_TEXT if selected else C_DIM, 2, align="center")
+                    self.text(canvas, label, bx0 + w / 2, y + 25, 12, C_TEXT if selected else C_DIM, 2, align="center")
                     self._register(bx0, y + 7, ox, y + h - 7, f"{row['action']}:={value}")
                     ox = bx0 - 4
-            ys[col] = y + h + 6
+            ys[col] = y + h + 4
 
     INFO_STEPS = (
         ("Camera", "15 frames a second, shrunk to 640 px.", "Kept in memory only, then dropped."),
@@ -2960,6 +3041,7 @@ STEPPERS = {
     "alerts.repeat_s": (30, 600, 30, "{:.0f} s"),
     "alerts.break_after_min": (15, 120, 5, "{:.0f} min"),
     "alerts.eye_break_min": (0, 60, 5, "{:.0f} min"),
+    "alerts.still_min": (0, 60, 5, "{:.0f} min"),
 }
 
 
@@ -2979,6 +3061,7 @@ class App:
         self.pose = PoseDetector(proc["model"], proc["inference_width"])
         self.smoother = MetricSmoother(proc["smoothing"])
         self.status = StatusFilter(config["posture"]["status_hold_s"])
+        self.still = StillWatch(float(config["alerts"]["away_reset_s"]))
         self.history = History(HISTORY_PATH)
         self.session = Session(config["alerts"], self.history)
         self.alerter = Alerter(config["alerts"])
@@ -3137,10 +3220,11 @@ class App:
             "alerts.repeat_s": "Repeat the chime every",
             "alerts.break_after_min": "Stand-up reminder after",
             "alerts.eye_break_min": "Eye break every",
+            "alerts.still_min": "Shift position after still",
         }
         for key, (_, _, _, fmt) in STEPPERS.items():
             value = float(get_path(cfg, key))
-            shown = "Off" if key == "alerts.eye_break_min" and value == 0 else fmt.format(value)
+            shown = "Off" if key in ("alerts.eye_break_min", "alerts.still_min") and value == 0 else fmt.format(value)
             rows.append({"col": 0, "kind": "stepper", "label": labels[key], "value": shown, "action": f"set:{key}"})
         quiet = alerts["quiet_hours"]
         rows += [
@@ -3674,6 +3758,9 @@ class App:
             if alerts["notify_on_break"]:
                 minutes = int(self.session.sitting_seconds(now) // 60)
                 self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and stretch")
+        if self.still.due(now, float(alerts.get("still_min", 0)) * 60) and not self.unreliable():
+            self.alerter.chime("break")
+            self.show_toast(f"Still for {int(float(alerts['still_min']))} min - shift or roll your shoulders", 6.0)
         eye_min = float(alerts["eye_break_min"])
         if eye_min > 0 and self.eye_until is None and self.session.eye_present_s >= eye_min * 60:
             self.session.eye_present_s = 0.0
@@ -3827,6 +3914,7 @@ class App:
         return HudState(
             unsure=unsure,
             level=None if unsure else self.level,
+            checks=[] if unsure or self.level is None or self.baseline is None else list(self.assessment.rows),
             tip=self.current_tip(),
             sub_tip=self.shown_reason.get(self.level, self.assessment).sub_tip,
             issue=self.shown_reason.get(self.level, self.assessment).issue,
@@ -3959,6 +4047,8 @@ class App:
                         self.framing_since = None
                     elif self.framing_since is None:
                         self.framing_since = loop_start
+                    if self.calib_until is None:
+                        self.still.update(raw_metrics, loop_start)
                     if self.calib_until is not None and raw_metrics is not None:
                         self.calib_samples.append(raw_metrics)
                     holding = raw_metrics is None and loop_start - self.last_metrics_at < LOST_GRACE_S
@@ -3966,7 +4056,8 @@ class App:
                     if metrics is None and not holding:
                         self.level = self.status.update(None, loop_start)
                     elif metrics is not None:
-                        self.assessment = assess(metrics, self.baseline, self.config["posture"], self.view)
+                        held = self.shown_reason.get(self.level).issue if self.level in (WARN, BAD) and self.level in self.shown_reason else None
+                        self.assessment = assess(metrics, self.baseline, self.config["posture"], self.view, held)
                         self.shown_reason[self.assessment.level] = self.assessment
                         self.level = self.status.update(self.assessment.level, loop_start)
                         if self.calib_until is None:
