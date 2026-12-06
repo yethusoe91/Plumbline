@@ -551,7 +551,6 @@ class FrameGrabber:
 
     def stop(self) -> None:
         self._running = False
-        self._thread.join(timeout=1.0)
 
 
 @contextmanager
@@ -1355,6 +1354,7 @@ C_CHIP = bgr("1A1E24")
 C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
+INPUT_SLICE_MS = 15
 CAMERA_PROBE_S = 15.0
 CAMERA_TIP_AFTER_S = 10.0
 FIGURE_CAPTION = {
@@ -3041,6 +3041,20 @@ class App:
             elif self.camera_menu_open:
                 self.clicks.append("dismiss")
 
+    def wait_for_input(self, deadline: float) -> tuple[bool, bool]:
+        while True:
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            key = cv2.waitKey(max(1, min(INPUT_SLICE_MS, left_ms)))
+            if not self.handle_key(key):
+                return True, False
+            pressed = key not in (-1, 255)
+            if self.clicks or pressed or left_ms <= INPUT_SLICE_MS:
+                break
+        acted = pressed or bool(self.clicks)
+        while self.clicks:
+            self.handle_click(self.clicks.pop(0))
+        return False, acted
+
     def handle_click(self, action: str) -> None:
         was_open = self.camera_menu_open
         self.camera_menu_open = False
@@ -3962,12 +3976,14 @@ class App:
                 elif now - self._last_scale_check > 2.0:
                     self._last_scale_check = now
                     self.match_screen_scale()
-                wait_ms = max(1, int((budget - (time.monotonic() - loop_start)) * 1000))
-                if not self.handle_key(cv2.waitKey(wait_ms)):
+                quit_now, acted = self.wait_for_input(loop_start + budget)
+                if quit_now:
                     result = "quit"
                     break
-                while self.clicks:
-                    self.handle_click(self.clicks.pop(0))
+                if acted and self.window_open:
+                    redraw = time.monotonic()
+                    cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, self.build_hud_state(redraw, camera_ok), self.min_vis, redraw))
+                    cv2.waitKey(1)
                 if self.window_closed():
                     self.window_open = False
                     if self.menubar_alive():
