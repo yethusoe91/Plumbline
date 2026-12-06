@@ -514,7 +514,11 @@ def build_scenario() -> None:
         app._gone_asked = 1.0
         app._probe_result = (2.0, {0: "Cam", 1: "Cam"}, {0: "uid-a", 1: "uid-b"})
         kept = app.camera_gone(3.0)
+        app._gone_asked = 1.0
+        app._probe_result = (2.0, {}, {})
+        blank = app.camera_gone(3.0)
         app.camera_uid, app._probe_result, app._gone_asked, app.cameras = saved
+        check(blank is None, "an empty camera probe does not drop the working camera")
         check(gone is True and kept is False, "two cameras with the same name: unplugging ours is noticed by its unique ID")
 
     at(295.7, guard_checks)

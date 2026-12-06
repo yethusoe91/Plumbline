@@ -234,6 +234,7 @@ def find_mini_display(displays: list[Display]) -> Optional[Display]:
 
 GOPRO_SEARCH_S = 30.0
 GOPRO_RETRY_S = 5.0
+GOPRO_JOIN_S = 3.0
 
 
 def find_gopro_host() -> Optional[str]:
@@ -289,11 +290,13 @@ class GoProScreen:
             self._cond.notify()
 
     def _request(self, path: str) -> Optional[dict]:
+        if self._host is None and self.cfg["host"]:
+            self._host = self.cfg["host"]
         if self._host is None:
             if time.monotonic() - self._searched < GOPRO_SEARCH_S:
                 return None
             self._searched = time.monotonic()
-            self._host = self.cfg["host"] or find_gopro_host()
+            self._host = find_gopro_host()
             if self._host is None:
                 return None
         try:
@@ -340,20 +343,24 @@ class GoProScreen:
 
     def _idle(self, seconds: float) -> None:
         with self._cond:
-            self._cond.wait_for(lambda: self._stopping, timeout=seconds)
+            want = self._want
+            self._cond.wait_for(lambda: self._stopping or self._want != want, timeout=seconds)
 
     def restore(self) -> None:
         with self._cond:
             self._want = None
             self._applied = None
+            self._cond.notify()
         if self.cfg["restore_on_exit"] and self._original is not None:
             self._apply(self._original)
 
     def close(self) -> None:
-        self.restore()
         with self._cond:
             self._stopping = True
             self._cond.notify()
+        if self._thread is not None:
+            self._thread.join(GOPRO_JOIN_S)
+        self.restore()
 
 
 class ScreenLockProbe:
@@ -2528,19 +2535,21 @@ class Hud:
             return
         by0, by1 = y0 + 58, y0 + 66
         gap = 4
-        usable = ix1 - ix0 - gap * (sum(1 for part in parts if part > 0) - 1)
+        shown = [(level, part) for level, part in zip((GOOD, WARN, BAD), parts) if part > 0]
+        usable = max(1.0, ix1 - ix0 - gap * (len(shown) - 1))
+        widths = [max(4.0, usable * part / desk) for _, part in shown]
+        widths = [w * usable / sum(widths) for w in widths]
         bx, label_x = ix0, ix0
-        for level, part in zip((GOOD, WARN, BAD), parts):
-            if part <= 0:
-                continue
-            w = max(4.0, usable * part / desk)
+        for (level, part), w in zip(shown, widths):
             self.box(canvas, bx, by0, bx + w, by1, 4, COLOR[level])
             lx = max(bx, label_x)
             pct = f"{100 * part / desk:.0f}%"
-            pw = self.text(canvas, pct, lx, y0 + 50, 16, COLOR[level], 3) / self.s
-            nw = self.text(canvas, LABEL[level], lx + pw + 6, y0 + 50, 11, C_DIM, 2) / self.s
-            mw = self.text(canvas, fmt_minutes(part), lx, y0 + 84, 11, C_SOFT, 2) / self.s
-            label_x = lx + max(pw + 6 + nw, mw) + 14
+            need = (self.text_w(pct, 16, 3) + self.text_w(LABEL[level], 11, 2)) / self.s + 6
+            if lx + need <= ix1:
+                pw = self.text(canvas, pct, lx, y0 + 50, 16, COLOR[level], 3) / self.s
+                nw = self.text(canvas, LABEL[level], lx + pw + 6, y0 + 50, 11, C_DIM, 2) / self.s
+                mw = self.text(canvas, fmt_minutes(part), lx, y0 + 84, 11, C_SOFT, 2) / self.s
+                label_x = lx + max(pw + 6 + nw, mw) + 14
             bx += w + gap
         ticks = st.ticks or []
         now = dt.datetime.now()
@@ -3486,9 +3495,9 @@ class App:
             self._stopped_grabber = self.grabber
             self.grabber = None
 
-    def open_camera(self, index: int) -> bool:
+    def open_camera(self, index: int, wait: bool = True) -> bool:
         self.release_camera()
-        if self._stopped_grabber is not None:
+        if wait and self._stopped_grabber is not None:
             self._stopped_grabber.wait(GRABBER_JOIN_S)
             self._stopped_grabber = None
         cam = self.config["camera"]
@@ -3797,12 +3806,12 @@ class App:
         self._gone_asked = None
         names, uids = found
         current = self.current_camera_name()
-        self.cameras = names or self.cameras
-        if names:
-            if self.camera_uid and uids:
-                return self.camera_uid not in uids.values()
-            return bool(current) and current not in names.values()
-        return True
+        if not names:
+            return None
+        self.cameras = names
+        if self.camera_uid and uids:
+            return self.camera_uid not in uids.values()
+        return bool(current) and current not in names.values()
 
     def camera_menu_rows(self) -> list[tuple]:
         cam = self.config["camera"]
@@ -4020,12 +4029,13 @@ class App:
         return shown.reason if shown is not None else self.assessment.reason
 
     def history_stats(self, now: float) -> dict:
-        if self._stats is None or now - self._stats[0] > STATS_TTL_S:
+        day = dt.date.today()
+        if self._stats is None or now - self._stats[0] > STATS_TTL_S or self._stats[2] != day or self._stats[3] is not self.history.today():
             self._stats = (now, {
                 "week": self.history.last_days(7),
                 "top_issue": self.history.top_issue(1),
                 "ticks": self.history.today_ticks(),
-            })
+            }, day, self.history.today())
         return self._stats[1]
 
     def build_hud_state(self, now: float, camera_ok: bool) -> HudState:
@@ -4204,7 +4214,7 @@ class App:
                         break
                 if stalled > 8.0 and loop_start - last_reopen > 8.0 and self.camera_index is not None:
                     last_reopen = loop_start
-                    self.open_camera(self.camera_index)
+                    self.open_camera(self.camera_index, wait=False)
 
             now = time.monotonic()
             if self.calib_until is not None and now >= self.calib_until:
