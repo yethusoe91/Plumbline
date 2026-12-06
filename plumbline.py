@@ -885,11 +885,15 @@ class History:
         average = sum(p for _, p in days) / len(days)
         best_day, best_pct = max(days, key=lambda item: item[1])
         breaks = sum(int(self.day_record(dt.date.today() - dt.timedelta(days=b)).get("breaks", 0)) for b in range(7))
-        text = f"Last 7 days: {average:.0f}% good posture. Best: {best_day.strftime('%a')} {best_pct:.0f}%. {breaks} breaks."
+        lines = [
+            f"Good posture: {average:.0f}% on average",
+            f"Best day: {best_day.strftime('%A')}, {best_pct:.0f}%",
+            f"Breaks: {breaks}",
+        ]
         issue = self.top_issue(7)
         if issue:
-            text += f" Most common: {ISSUE_NAMES[issue[0]].lower()}."
-        return text
+            lines.append(f"Most common issue: {ISSUE_NAMES[issue[0]].lower()}")
+        return "\n".join(lines)
 
     def save(self, force: bool = False) -> None:
         if not force and time.monotonic() - self._last_save < 60:
@@ -2424,7 +2428,7 @@ class App:
     def send_weekly(self, force: bool = False) -> None:
         text = self.history.week_summary()
         if text:
-            self.alerter.notify(f"{APP_NAME} weekly summary", text)
+            self.alerter.notify(f"{APP_NAME} weekly summary", text.replace("\n", " · "))
         elif force:
             self.alerter.notify(APP_NAME, "Not enough posture data yet for a weekly summary.")
         self.history.meta["weekly_sent"] = dt.date.today().isoformat()
@@ -2621,6 +2625,7 @@ class App:
             "login": login_enabled(),
             "login_available": APP_BUNDLE.exists(),
             "settings": bool(self.settings),
+            "week_summary": self.history.week_summary(),
         })
 
     def wait_for_camera(self) -> Optional[int]:

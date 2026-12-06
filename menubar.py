@@ -77,7 +77,7 @@ class PlumblineMenu(rumps.App):
         self.mute_item = rumps.MenuItem("Mute chimes", callback=lambda _: send("mute"))
         self.gopro_item = rumps.MenuItem("GoPro front-screen alerts", callback=lambda _: send("gopro"))
         self.login_item = rumps.MenuItem("Start at login", callback=lambda _: send("login"))
-        self.weekly_item = rumps.MenuItem("Send weekly summary now", callback=lambda _: send("weekly"))
+        self.weekly_item = rumps.MenuItem("This week's summary...", callback=self.show_week)
         self.settings_item = rumps.MenuItem("Settings...", callback=lambda _: send("settings"), key=",")
         self.quit_item = rumps.MenuItem("Quit Plumbline", callback=self.quit, key="q")
         for item in (self.status_item, self.detail_item, self.today_item, self.sitting_item):
@@ -156,6 +156,10 @@ class PlumblineMenu(rumps.App):
             NSBaselineOffsetAttributeName: 0.5,
         }
         button.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(" " + text, attrs))
+
+    def show_week(self, _) -> None:
+        text = self.state.get("week_summary") or "Not enough posture data yet. Check back after a day at your desk."
+        rumps.alert(title="This week", message=text, ok="OK")
 
     def quit(self, _) -> None:
         send("quit")
