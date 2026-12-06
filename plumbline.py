@@ -461,11 +461,11 @@ def resolve_camera(cam: dict, max_scan: int, names: Optional[dict[int, str]] = N
         if not cam["auto_select"] and cam["index"] is not None:
             return int(cam["index"])
         return pick_camera(probe_cameras(max_scan, cam["width"], cam["height"]), {})
+    if not cam["auto_select"] and cam["index"] in names:
+        return int(cam["index"])
     usable = {i: n for i, n in names.items() if not cam["require_external"] or not is_builtin_camera(n, cam["ignore_words"])}
     if not usable:
         return None
-    if not cam["auto_select"] and cam["index"] in usable:
-        return int(cam["index"])
     preferred = [i for i, n in usable.items() if any(w in n.lower() for w in PREFERRED_CAMERA_WORDS)]
     return preferred[0] if preferred else min(usable)
 
@@ -1706,8 +1706,13 @@ class Hud:
     def panel_live(self, canvas, st: HudState, eye_mode: bool) -> None:
         x0, x1 = self.PX0 + 10, self.PX1 - 8
         color = self.level_color
-        self.status_badge(canvas, st.level, x0 + 20, 55, 20, color)
-        self.text(canvas, LABEL[st.level], x0 + 52, 76, 60, color, 3, max_w=x1 - x0 - 52)
+        badge_level, label = st.level, LABEL[st.level]
+        if st.calibrating_left is not None:
+            badge_level, label, color = None, "Hold still", C_EYE
+        elif not st.calibrated:
+            badge_level, label, color = None, "Set up", C_NEUTRAL
+        self.status_badge(canvas, badge_level, x0 + 20, 55, 20, color)
+        self.text(canvas, label, x0 + 52, 76, 60, color, 3, max_w=x1 - x0 - 52)
         tip = st.tip
         if st.calibrating_left is not None:
             tip = "Sit upright and hold still"
@@ -1742,13 +1747,14 @@ class Hud:
             if self.coach_alpha < 0.99:
                 canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], self.coach_alpha, before, 1 - self.coach_alpha, 0)
         mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
-        actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"), ("Hide", "hide"))
+        actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"))
         gap = 6
         bw = (x1 - x0 - gap * (len(actions) - 1)) / len(actions)
         for i, (label, action) in enumerate(actions):
             bx = x0 + i * (bw + gap)
             self.compact_button(canvas, bx, 502, bx + bw, 542, label, action)
-        self.footer(canvas, st, x0 + 2, x1, C_DIM)
+        self.text(canvas, "? keys", x0 + 2, self.VY1 - 8, 12, C_DIM, 1)
+        self.compact_button(canvas, x1 - 110, 551, x1, 577, "Hide window", "hide")
 
     def panel_slouch(self, canvas, st: HudState) -> None:
         self.box(canvas, self.PX0, self.VY0, self.PX1, self.VY1, 14, C_SLOUCH_PANEL)
@@ -1908,7 +1914,7 @@ class Hud:
         self.buttons = []
         dt_s = min(0.5, max(0.0, now - self.now)) if self.now else 0.0
         self.now = now
-        target = np.array(COLOR[st.level], dtype=np.float64)
+        target = np.array(COLOR[st.level] if st.calibrated else C_NEUTRAL, dtype=np.float64)
         if self.shown_color is None:
             self.shown_color = target
         else:

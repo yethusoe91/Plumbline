@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import sys
+import tempfile
+import time as real_time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import plumbline as P  # noqa: E402
+
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix="plumbline-sim-"))
+OUT.mkdir(parents=True, exist_ok=True)
+WORK = Path(tempfile.mkdtemp(prefix="plumbline-work-"))
+FRAME = np.zeros((1080, 1920, 3), dtype=np.uint8)
+FRAME[:] = (40, 36, 34)
+cv2.circle(FRAME, (960, 420), 150, (70, 64, 60), -1)
+
+
+class Clock:
+    def __init__(self):
+        self.mono = 1000.0
+        self.wall = real_time.time()
+        self.start = self.mono
+
+    @property
+    def t(self) -> float:
+        return self.mono - self.start
+
+    def advance(self, seconds: float) -> None:
+        self.mono += seconds
+        self.wall += seconds
+
+
+CLOCK = Clock()
+
+
+class FakeTime:
+    @staticmethod
+    def monotonic() -> float:
+        return CLOCK.mono
+
+    @staticmethod
+    def time() -> float:
+        return CLOCK.wall
+
+    @staticmethod
+    def sleep(seconds: float) -> None:
+        tick(seconds)
+
+    strftime = staticmethod(real_time.strftime)
+    localtime = staticmethod(real_time.localtime)
+
+
+class LM:
+    def __init__(self, x: float, y: float):
+        self.x, self.y, self.visibility = x, y, 0.99
+
+
+def make_pose(neck: float = 0.0, lean: float = 0.0, tilt: float = 0.0, roll: float = 0.0):
+    W, H = 1920, 1080
+    width = 0.32 * W * (1 + lean)
+    cx, sy = 960.0, 0.62 * H
+    r0 = (0.62 - 0.36) * H / (0.32 * W)
+    ear_y = sy - r0 * (1 - neck) * width
+    dy = width / 2 * math.tan(math.radians(tilt))
+    ear_dx = 0.06 * W * (1 + lean)
+    er = ear_dx * math.tan(math.radians(roll))
+    lm = [LM(0.5, 0.9) for _ in range(33)]
+    lm[P.L_SHOULDER] = LM((cx + width / 2) / W, (sy + dy) / H)
+    lm[P.R_SHOULDER] = LM((cx - width / 2) / W, (sy - dy) / H)
+    lm[P.L_EAR] = LM((cx + ear_dx) / W, (ear_y + er) / H)
+    lm[P.R_EAR] = LM((cx - ear_dx) / W, (ear_y - er) / H)
+    return lm
+
+
+POSES = {
+    "upright": make_pose(),
+    "neck": make_pose(neck=0.3),
+    "tilt": make_pose(tilt=6),
+    "lean": make_pose(lean=0.15),
+    "roll": make_pose(roll=12),
+    "away": None,
+}
+
+
+class Sim:
+    def __init__(self):
+        self.pose = "upright"
+        self.connected = {0: True, 1: True}
+        self.locked = False
+        self.mic = False
+        self.keys: list[int] = []
+        self.events: list[tuple[float, str, object]] = []
+        self.spawned: list[tuple[float, list[str]]] = []
+        self.gopro: list[tuple[float, bool]] = []
+        self.captures: dict[str, float] = {}
+        self.captured: dict[str, Path] = {}
+        self.results: list[tuple[bool, str]] = []
+        self.marks: dict[str, float] = {}
+        self.app: P.App | None = None
+        self.grabbers: list[int] = []
+        self.http: dict = {}
+
+    def at(self, t: float, fn) -> None:
+        self.events.append((t, fn.__name__ if hasattr(fn, "__name__") else "fn", fn))
+        self.events.sort(key=lambda e: e[0])
+
+    def check(self, ok: bool, text: str) -> None:
+        self.results.append((bool(ok), text))
+        print(("PASS " if ok else "FAIL ") + text, flush=True)
+
+    def chimes(self, kind: str, since: float = 0.0, until: float = 1e12) -> int:
+        return sum(1 for t, cmd in self.spawned if cmd[0] == "afplay" and f"chime_{kind}" in cmd[1] and since <= t <= until)
+
+    def notes(self, since: float = 0.0) -> list[str]:
+        return [cmd[2] for t, cmd in self.spawned if cmd[0] == "osascript" and t >= since]
+
+
+SIM = Sim()
+
+
+def tick(seconds: float) -> None:
+    CLOCK.advance(seconds)
+    while SIM.events and SIM.events[0][0] <= CLOCK.t:
+        _, _, fn = SIM.events.pop(0)
+        fn()
+
+
+class FakeGrabber:
+    def __init__(self, index: int, width, height):
+        self.index = index
+        self.fid = 0
+        SIM.grabbers.append(index)
+
+    def latest(self):
+        if not SIM.connected.get(self.index):
+            return self.fid, None, 0.0
+        self.fid += 1
+        return self.fid, FRAME, CLOCK.mono
+
+    def stop(self) -> None:
+        pass
+
+
+class FakeDetector:
+    def __init__(self, model, width):
+        pass
+
+    def detect(self, frame):
+        lm = POSES[SIM.pose]
+        return None if lm is None else (lm, 1920, 1080)
+
+    def close(self) -> None:
+        pass
+
+
+class FakeGoPro:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.on = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg["enabled"])
+
+    def toggle(self) -> bool:
+        self.cfg["enabled"] = not self.cfg["enabled"]
+        return self.enabled
+
+    def set_wanted(self, on: bool, now: float) -> None:
+        if on != self.on:
+            self.on = on
+            SIM.gopro.append((CLOCK.t, on))
+
+    def close(self) -> None:
+        pass
+
+
+class FakeLock:
+    def locked(self) -> bool:
+        return SIM.locked
+
+
+class FakeCalls:
+    def mic_in_use(self) -> bool:
+        return SIM.mic
+
+
+def fake_names() -> dict[int, str]:
+    names = {0: "HERO9 Black", 1: "FaceTime HD Camera"}
+    return {i: n for i, n in names.items() if SIM.connected.get(i)}
+
+
+ORIGINAL_RENDER = P.Hud.render
+DUMMY = np.zeros((600, 1024, 3), dtype=np.uint8)
+
+
+def render(self, frame, landmarks, st, min_vis, now):
+    due = [(name, t) for name, t in SIM.captures.items() if name not in SIM.captured and t - 4.0 <= CLOCK.t]
+    if not due:
+        return DUMMY
+    img = ORIGINAL_RENDER(self, frame, landmarks, st, min_vis, now)
+    for name, t in due:
+        if CLOCK.t >= t:
+            path = OUT / f"{len(SIM.captured) + 1:02d}_{name}.png"
+            cv2.imwrite(str(path), img)
+            SIM.captured[name] = path
+            if SIM.app is not None:
+                SIM.http.setdefault("states", {})[name] = json.loads(P.STATE_PATH.read_text())
+    return img
+
+
+def wait_key(ms: int = 0) -> int:
+    tick(max(1, ms) / 1000.0)
+    return SIM.keys.pop(0) if SIM.keys else -1
+
+
+def patch() -> None:
+    P.time = FakeTime
+    P.HISTORY_PATH = WORK / "history.json"
+    P.STATE_PATH = WORK / ".state.json"
+    P.COMMAND_PATH = WORK / ".commands.jsonl"
+    P.FrameGrabber = FakeGrabber
+    P.PoseDetector = FakeDetector
+    P.GoProScreen = FakeGoPro
+    P.ScreenLockProbe = FakeLock
+    P.CallDetector = FakeCalls
+    P.camera_names = fake_names
+    P.probe_cameras = lambda *a, **k: [P.CameraInfo(i, 1920, 1080, False) for i in fake_names()]
+    P.list_displays = lambda: []
+    P.open_url = lambda url: SIM.http.setdefault("opened", []).append(url)
+    P.login_enabled = lambda: SIM.http.get("login", True)
+    P.set_login = lambda on: SIM.http.__setitem__("login", on) or True
+    P.Alerter._spawn = staticmethod(lambda cmd: SIM.spawned.append((CLOCK.t, cmd)))
+    P.Hud.render = render
+    P.App.style_window = lambda self: setattr(self, "_styled", True)
+    P.App.set_dock_icon = lambda self: None
+    for name in ("namedWindow", "resizeWindow", "moveWindow", "setWindowProperty", "imshow", "destroyAllWindows", "setMouseCallback"):
+        setattr(P.cv2, name, lambda *a, **k: None)
+    P.cv2.waitKey = wait_key
+    P.cv2.getWindowProperty = lambda *a, **k: 1.0
+
+
+def key(ch: str):
+    def press():
+        SIM.keys.append(ord(ch))
+    press.__name__ = f"key_{ch}"
+    return press
+
+
+def pose(name: str):
+    def set_pose():
+        SIM.pose = name
+        SIM.marks.setdefault(f"pose_{name}", CLOCK.t)
+    set_pose.__name__ = f"pose_{name}"
+    return set_pose
+
+
+def command(payload: dict):
+    def send():
+        with P.COMMAND_PATH.open("a") as fh:
+            fh.write(json.dumps(payload) + "\n")
+    send.__name__ = f"cmd_{payload.get('cmd')}"
+    return send
+
+
+def click(x: int, y: int):
+    def do_click():
+        SIM.app.on_mouse(P.cv2.EVENT_MOUSEMOVE, x, y, 0, None)
+        SIM.app.on_mouse(P.cv2.EVENT_LBUTTONUP, x, y, 0, None)
+    do_click.__name__ = f"click_{x}_{y}"
+    return do_click
+
+
+def capture(name: str, t: float) -> None:
+    SIM.captures[name] = t
+
+
+def state() -> dict:
+    return json.loads(P.STATE_PATH.read_text())
+
+
+def level_now():
+    return SIM.app.level
+
+
+def build_scenario() -> None:
+    at = SIM.at
+    check = SIM.check
+
+    capture("01_not_calibrated", 0.8)
+    at(1.0, key("c"))
+    at(1.5, lambda: check(SIM.app.calib_until is not None, "C starts calibration"))
+    at(5.0, lambda: check(SIM.app.baseline is not None and "neck_ratio" in SIM.app.baseline, "calibration saved a baseline after 3 s"))
+    capture("02_good", 8.0)
+    at(8.0, lambda: check(level_now() == P.GOOD, "upright posture shows Good"))
+    at(9.5, lambda: check(SIM.app.hud.coach_issue is None and SIM.app.hud.coach_alpha < 0.05, "no how-to-sit card while Good"))
+
+    at(10.0, pose("neck"))
+    at(10.6, lambda: check(level_now() == P.GOOD, "slouch not shown before the 1.2 s hold (no flicker)"))
+    at(11.6, lambda: check(level_now() == P.BAD, "head-down slouch shows Slouch after ~1.2 s"))
+    capture("03_slouch_7s", 16.0)
+    at(16.0, lambda: check(SIM.app.hud.coach_issue == "neck", "slouch shows the chin-back coach animation"))
+    at(17.0, pose("upright"))
+    at(18.0, lambda: check(level_now() == P.GOOD, "sitting up shows Good within 1 s"))
+    at(25.0, lambda: check(SIM.chimes("slouch", 10, 25) == 0, "no chime when you sit up after 7 s of slouching"))
+    at(25.5, lambda: check(any(on for t, on in SIM.gopro if 10 <= t <= 18), "GoPro front screen turned on during the slouch"))
+    at(25.6, lambda: check(SIM.gopro[-1][1] is False, "GoPro front screen off again after sitting up"))
+    capture("03b_after_fix", 26.0)
+    at(26.0, lambda: check(SIM.app.hud.coach_alpha < 0.05, "how-to-sit card hidden again after sitting up"))
+
+    at(30.0, pose("neck"))
+    capture("04_slouch_panel", 36.0)
+    at(36.0, lambda: check(state()["status"] == "slouch" and state()["slouch_s"] > 3, "menu-bar state reports slouch with its time"))
+    at(46.0, lambda: check(SIM.chimes("slouch", 30, 46) == 1, "exactly one chime after 10 s of continuous slouching"))
+    at(46.0, pose("upright"))
+    at(60.0, lambda: check(SIM.app.history.today().get("slouch_alerts", 0) == 1, "slouch alert counted in today's history"))
+
+    at(60.0, pose("tilt"))
+    capture("05_check_shoulders", 66.0)
+    at(66.0, lambda: check(level_now() == P.WARN and SIM.app.hud.coach_issue == "shoulders", "uneven shoulders shows Check with the shoulder animation"))
+    at(70.0, pose("lean"))
+    capture("06_check_lean", 76.0)
+    at(76.0, lambda: check(level_now() == P.WARN and SIM.app.hud.coach_issue == "lean", "leaning in shows Check with the sit-back animation"))
+    at(80.0, pose("roll"))
+    capture("07_check_head_tilt", 86.0)
+    at(86.0, lambda: check(level_now() == P.WARN and SIM.app.hud.coach_issue == "head_tilt", "head tilt shows Check with the head animation"))
+    at(89.0, lambda: check(SIM.chimes("slouch", 60, 89) == 0, "Check (not Slouch) never chimes"))
+    at(90.0, pose("upright"))
+
+    at(100.0, pose("away"))
+    capture("08_no_person", 103.0)
+    at(103.0, lambda: check(level_now() is None and state()["status"] == "noperson", "leaving the frame shows No person"))
+    at(105.0, pose("upright"))
+
+    at(120.0, key("m"))
+    at(121.0, lambda: check(SIM.app.alerter.muted and state()["muted"], "M mutes chimes"))
+    at(125.0, pose("neck"))
+    capture("09_slouch_muted", 138.0)
+    at(141.0, pose("upright"))
+    at(142.0, lambda: check(SIM.chimes("slouch", 120, 142) == 0, "muted: no chime during a long slouch"))
+    at(142.5, key("m"))
+
+    at(150.0, lambda: setattr(SIM, "mic", True))
+    at(155.0, pose("neck"))
+    at(160.0, lambda: check(SIM.app.alerter.silence_reason() == "On a call", "microphone in use shows 'On a call'"))
+    at(171.0, pose("upright"))
+    at(172.0, lambda: check(SIM.chimes("slouch", 150, 172) == 0, "on a call: no chime during a long slouch"))
+    at(172.5, lambda: setattr(SIM, "mic", False))
+
+    def quiet_on():
+        now = P.dt.datetime.now()
+        start = (now - P.dt.timedelta(hours=1)).strftime("%H:%M")
+        end = (now + P.dt.timedelta(hours=1)).strftime("%H:%M")
+        SIM.app.config["alerts"]["quiet_hours"] = {"enabled": True, "start": start, "end": end}
+
+    at(180.0, quiet_on)
+    at(185.0, pose("neck"))
+    at(190.0, lambda: check(SIM.app.alerter.silence_reason() == "Quiet hours", "quiet hours active"))
+    at(201.0, pose("upright"))
+    at(202.0, lambda: check(SIM.chimes("slouch", 180, 202) == 0, "quiet hours: no chime during a long slouch"))
+    at(202.5, lambda: SIM.app.config["alerts"]["quiet_hours"].__setitem__("enabled", False))
+
+    def eye_check():
+        check(SIM.app.history.today().get("eye_breaks", 0) >= 1, "20-20-20 eye break triggered after 20 min at the screen")
+        check(SIM.chimes("eye") >= 1, "eye-break chime played")
+
+    capture("10_eye_break", 1212.0)
+    at(1240.0, eye_check)
+
+    capture("11_stand_up", 2730.0)
+
+    def break_check():
+        check(SIM.chimes("break", 2600, 2740) >= 1, "stand-up chime after 45 min of sitting")
+        check(any("stand up" in n for n in SIM.notes(2600)), "stand-up desktop notification sent")
+
+    at(2740.0, break_check)
+    at(2750.0, pose("away"))
+    at(2890.0, lambda: check(SIM.app.session.sitting_seconds(CLOCK.mono) == 0, "2 min away resets the sitting timer"))
+    at(2890.5, lambda: check(SIM.app.history.today().get("breaks", 0) >= 1, "time away counted as a break"))
+    at(2891.0, pose("upright"))
+
+    at(2900.0, key("p"))
+    capture("12_paused", 2905.0)
+    at(2905.0, lambda: check(SIM.app.paused == "manual" and SIM.app.grabber is None, "P pauses and releases the camera"))
+    at(2906.0, lambda: check(SIM.gopro[-1][1] is False, "GoPro front screen off while paused"))
+    at(2910.0, key("p"))
+    at(2912.0, lambda: check(SIM.app.paused is None and SIM.app.grabber is not None, "P resumes and reopens the camera"))
+
+    at(2920.0, lambda: setattr(SIM, "locked", True))
+    capture("13_locked", 2926.0)
+    at(2926.0, lambda: check(SIM.app.paused == "locked", "locking the Mac pauses"))
+    at(2930.0, lambda: setattr(SIM, "locked", False))
+    at(2934.0, lambda: check(SIM.app.paused is None, "unlocking resumes"))
+
+    at(2940.0, command({"cmd": "pause", "minutes": 30}))
+    capture("14_paused_30min", 2945.0)
+    at(2945.0, lambda: check(SIM.app.paused == "timed" and state()["status"] == "paused", "menu 'Pause for 30 min' pauses"))
+    at(2940.0 + 1805.0, lambda: check(SIM.app.paused is None, "timed pause ends by itself after 30 min"))
+
+    t = 4760.0
+    at(t, key("h"))
+    capture("15_history", t + 2)
+    at(t + 3, lambda: check(SIM.app.show_history, "H opens history"))
+    at(t + 4, key("h"))
+    at(t + 6, key("?"))
+    capture("16_keys_help", t + 8)
+    at(t + 9, key("?"))
+
+    capture("17_buttons", t + 14)
+    capture("17b_paused_buttons", t + 28)
+    at(t + 12, click(953, 522))
+    at(t + 13, lambda: check(SIM.app.alerter.muted, "clicking the Mute button mutes"))
+    at(t + 15, click(953, 522))
+    at(t + 16, lambda: check(not SIM.app.alerter.muted, "clicking Unmute unmutes"))
+    at(t + 18, click(683, 522))
+    at(t + 19, lambda: check(SIM.app.calib_until is not None, "clicking Calibrate starts calibration"))
+    at(t + 24, click(773, 522))
+    at(t + 25, lambda: check(SIM.app.paused == "manual", "clicking Pause pauses"))
+    at(t + 26, click(677, 459))
+    at(t + 27, lambda: check(SIM.app.paused is None, "clicking Resume now on the paused screen resumes"))
+
+    def settings_tests():
+        srv = SIM.app.settings
+        base = f"http://127.0.0.1:{srv.port}"
+        page = urllib.request.urlopen(srv.url).read().decode()
+        check("How to sit" in page and "This week" in page and "Camera" in page, "settings page opens with How to sit, This week, Camera")
+        try:
+            urllib.request.urlopen(base + "/")
+            check(False, "settings page without the secret link is refused")
+        except urllib.error.HTTPError as exc:
+            check(exc.code == 404, "settings page without the secret link is refused")
+        form: dict[str, str] = {}
+        for tag in re.findall(r"<input[^>]+>", page):
+            name = re.search(r"name='([^']+)'", tag)
+            if not name:
+                continue
+            value = re.search(r"value='([^']*)'", tag)
+            kind = re.search(r"type='([^']+)'", tag).group(1)
+            if kind in ("checkbox", "radio") and " checked" not in tag:
+                continue
+            form[name.group(1)] = value.group(1) if value else ""
+        for select in re.findall(r"<select[^>]*name='([^']+)'[^>]*>(.*?)</select>", page, re.S):
+            chosen = re.search(r"<option value='([^']*)' selected", select[1])
+            if chosen:
+                form[select[0]] = chosen.group(1)
+        before_bools = dict(SIM.app.config["alerts"])
+        form["alerts.slouch_alert_s"] = "15"
+        form["camera.choice"] = "1"
+        data = "&".join(f"{urllib.request.quote(k)}={urllib.request.quote(v)}" for k, v in form.items()).encode()
+        resp = urllib.request.urlopen(urllib.request.Request(srv.url, data=data, headers={"Origin": base}))
+        check(resp.status == 200 and "Saved" in resp.read().decode(), "saving settings shows 'Saved'")
+        check(SIM.app.config["alerts"]["slouch_alert_s"] == 15, "changed chime delay is applied")
+        check(SIM.app.config["alerts"]["mute_during_calls"] == before_bools["mute_during_calls"], "saving keeps other options unchanged")
+        check(SIM.app.switch_requested, "choosing FaceTime in settings asks for a camera switch")
+        try:
+            urllib.request.urlopen(urllib.request.Request(srv.url, data=b"x=1", headers={"Origin": "http://evil.example"}))
+            check(False, "settings rejects posts from other websites")
+        except urllib.error.HTTPError as exc:
+            check(exc.code == 403, "settings rejects posts from other websites")
+        saved = json.loads((WORK / "config.json").read_text())
+        check(saved["alerts"]["slouch_alert_s"] == 15, "settings are saved to config.json")
+
+    at(t + 30, settings_tests)
+    at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
+    at(t + 40, command({"cmd": "camera_auto"}))
+    at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))
+
+    at(t + 50, lambda: SIM.connected.__setitem__(0, False))
+    at(t + 70, lambda: check(state()["status"] == "waiting", "unplugging the GoPro: waits and does not use FaceTime"))
+    at(t + 71, lambda: check(SIM.grabbers[-1] == 0, "never fell back to the built-in camera"))
+    at(t + 75, lambda: SIM.connected.__setitem__(0, True))
+    at(t + 90, lambda: check(state()["status"] in ("good", "check", "slouch") and SIM.grabbers[-1] == 0, "plugging the GoPro back in resumes monitoring"))
+
+    def hide_click():
+        SIM.app.menubar_alive = lambda: True
+        click(950, 564)()
+
+    capture("18_before_hide", t + 93)
+    at(t + 93.5, hide_click)
+    at(t + 94.5, lambda: check(not SIM.app.window_visible, "clicking Hide window hides the mini screen"))
+    def unhide():
+        del SIM.app.menubar_alive
+        SIM.app.window_visible = True
+
+    at(t + 94.6, unhide)
+    at(t + 95, command({"cmd": "toggle_window"}))
+    at(t + 97, lambda: check(not SIM.app.window_open and state()["window_visible"] is False, "menu 'Hide mini screen' closes the window"))
+    at(t + 99, command({"cmd": "toggle_window"}))
+    at(t + 101, lambda: check(SIM.app.window_open, "menu 'Show mini screen' opens it again"))
+
+    def history_checks():
+        day = SIM.app.history.today()
+        check(sum(sum(v) for v in day.get("slots", {}).values()) > 2500, "24 h strip has half-hour data")
+        check("neck" in day.get("issues", {}) and "shoulders" in day.get("issues", {}), "issues are tracked for 'most common issue'")
+        summary = SIM.app.history.week_summary() or ""
+        check("Good posture:" in summary and "Breaks:" in summary, "weekly summary text is built")
+
+    at(t + 103, history_checks)
+    at(t + 110, command({"cmd": "quit"}))
+
+
+def menubar_checks(states: dict) -> None:
+    try:
+        import menubar as M
+    except Exception as exc:
+        SIM.check(False, f"menu bar module loads ({exc})")
+        return
+    menu = M.PlumblineMenu(0)
+    M.STATE_PATH = WORK / "mb_state.json"
+
+    def feed(st: dict) -> None:
+        st = dict(st, ts=real_time.time())
+        M.STATE_PATH.write_text(json.dumps(st))
+        menu.refresh(None)
+
+    if "02_good" in states:
+        feed(states["02_good"])
+        SIM.check(menu.icon.endswith("good.png"), "menu-bar icon is the green bob when Good")
+        SIM.check(menu.pause30_item._menuitem.isHidden() is False and menu.resume_item._menuitem.isHidden(), "menu shows Pause, hides Resume while running")
+    if "04_slouch_panel" in states:
+        feed(states["04_slouch_panel"])
+        SIM.check("slouch_" in menu.icon, f"menu-bar icon fills as a gauge while slouching ({Path(menu.icon).name})")
+        SIM.check(menu.status_item._menuitem.attributedTitle().string() == "Slouch", "menu header says Slouch")
+    if "12_paused" in states:
+        feed(states["12_paused"])
+        SIM.check(menu.icon.endswith("paused.png"), "menu-bar icon shows paused")
+        SIM.check(menu.pause30_item._menuitem.isHidden() and not menu.resume_item._menuitem.isHidden(), "menu shows Resume, hides Pause while paused")
+
+
+def main() -> None:
+    patch()
+    cfg = copy.deepcopy(P.DEFAULT_CONFIG)
+    cfg["calibration"]["baselines"] = {}
+    cfg["alerts"]["muted"] = False
+    cfg["alerts"]["quiet_hours"]["enabled"] = False
+    config_path = WORK / "config.json"
+    P.save_config(config_path, cfg)
+    config = P.load_config(config_path)
+    build_scenario()
+    app = P.App(config, config_path, 6)
+    SIM.app = app
+    started = real_time.time()
+    try:
+        while True:
+            index = app.wait_for_camera()
+            if index is None:
+                break
+            result = app.run(index)
+            if result == "quit":
+                break
+            if CLOCK.t > 6000:
+                SIM.check(False, "simulation ran past its end")
+                break
+    except Exception:
+        traceback.print_exc()
+        SIM.check(False, "app crashed during the simulation")
+    finally:
+        app.shutdown()
+    SIM.check(not SIM.events, f"all scenario steps ran ({len(SIM.events)} left)")
+    menubar_checks(SIM.http.get("states", {}))
+    passed = sum(ok for ok, _ in SIM.results)
+    print(f"\n{passed}/{len(SIM.results)} checks passed, simulated {CLOCK.t / 60:.0f} min in {real_time.time() - started:.0f} s")
+    print(f"screenshots: {OUT}")
+    sys.exit(0 if passed == len(SIM.results) else 1)
+
+
+if __name__ == "__main__":
+    main()
