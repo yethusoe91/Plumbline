@@ -103,7 +103,7 @@ def squeezed_pose():
 def chin_shoulders_pose():
     lm = make_pose()
     for i in (P.L_SHOULDER, P.R_SHOULDER):
-        lm[i] = LM(lm[i].x, lm[i].y - 0.18)
+        lm[i] = LM(0.5 + (lm[i].x - 0.5) * 0.7, lm[i].y - 0.18)
     return lm
 
 
@@ -487,6 +487,25 @@ def build_scenario() -> None:
         check(P.calibration_problem(still, {"shoulder_y": 0.70}, "front") is None and "moved" in (P.calibration_problem(moving, {"shoulder_y": 0.74}, "front") or ""), "calibration refuses when you move during the 3 s")
 
     at(295.6, calib_spread_check)
+
+    def guard_checks():
+        base = {"shoulder_y": 0.80, "ear_y": 0.40, "shoulder_width": 0.40}
+        guessed = P.Metrics(shoulder_y=0.64, ear_y=0.41, shoulder_width=0.27)
+        shrug = P.Metrics(shoulder_y=0.66, ear_y=0.41, shoulder_width=0.40)
+        check(P.implausible(guessed, base) and not P.implausible(shrug, base), "guessed chin shoulders are dropped, a real shrug is kept")
+        app = SIM.app
+        saved = (app.camera_uid, app._probe_result, app._gone_asked, app.cameras)
+        app.camera_uid = "uid-b"
+        app._gone_asked = 1.0
+        app._probe_result = (2.0, {0: "Cam", 1: "Cam"}, {0: "uid-a", 1: "uid-c"})
+        gone = app.camera_gone(3.0)
+        app._gone_asked = 1.0
+        app._probe_result = (2.0, {0: "Cam", 1: "Cam"}, {0: "uid-a", 1: "uid-b"})
+        kept = app.camera_gone(3.0)
+        app.camera_uid, app._probe_result, app._gone_asked, app.cameras = saved
+        check(gone is True and kept is False, "two cameras with the same name: unplugging ours is noticed by its unique ID")
+
+    at(295.7, guard_checks)
     at(296.0, pose("upright"))
     at(298.0, lambda: check(not SIM.app.edge, "edge hint gone when sitting back"))
     at(300.0, pose("away"))

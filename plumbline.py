@@ -456,6 +456,9 @@ def camera_rank(name: str) -> int:
     return 2
 
 
+CAMERA_UIDS: dict[int, str] = {}
+
+
 def camera_names() -> dict[int, str]:
     if SYSTEM != "Darwin":
         return {}
@@ -471,7 +474,10 @@ def camera_names() -> dict[int, str]:
         elif stripped.startswith("Unique ID:") and name:
             devices.append((stripped.split(":", 1)[1].strip(), name))
             name = None
-    return {i: n for i, (_, n) in enumerate(sorted(devices))}
+    devices.sort()
+    CAMERA_UIDS.clear()
+    CAMERA_UIDS.update({i: uid for i, (uid, _) in enumerate(devices)})
+    return {i: n for i, (_, n) in enumerate(devices)}
 
 
 def is_builtin_camera(name: str, ignore_words: list[str]) -> bool:
@@ -657,6 +663,7 @@ LOST_GRACE_S = 2.0
 MIN_SHOULDER_TO_EAR = 1.4
 SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
+GUESS_WIDTH = 0.85
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 CALIB_MAX_SPREAD = 0.03
@@ -699,10 +706,11 @@ def near_edge(lm, view: str) -> bool:
 def implausible(m, baseline: Optional[dict]) -> bool:
     if m is None or not baseline or m.shoulder_y is None or m.ear_y is None:
         return False
-    sy, ey = baseline.get("shoulder_y"), baseline.get("ear_y")
+    sy, ey, sw = baseline.get("shoulder_y"), baseline.get("ear_y"), baseline.get("shoulder_width")
     if sy is None or ey is None:
         return False
-    return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL
+    narrower = sw is None or m.shoulder_width is None or m.shoulder_width < sw * GUESS_WIDTH
+    return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL and narrower
 
 
 def calibration_problem(samples: list, baseline: dict, view: str) -> Optional[str]:
@@ -2966,8 +2974,11 @@ class App:
         self.quit_requested = False
         self.switch_requested = False
         self._probe: Optional[threading.Thread] = None
-        self._probe_names: Optional[dict[int, str]] = None
+        self._probe_result: Optional[tuple[float, dict[int, str], dict[int, str]]] = None
         self._last_probe = 0.0
+        self._better_asked: Optional[float] = None
+        self._gone_asked: Optional[float] = None
+        self.camera_uid: Optional[str] = None
         self._last_state = 0.0
         self._last_weekly_check = 0.0
         self.assessment = Assessment(GOOD, "", [])
@@ -3224,6 +3235,7 @@ class App:
         self.release_camera()
         cam = self.config["camera"]
         self.camera_index = index
+        self.camera_uid = CAMERA_UIDS.get(index)
         self.grabber = FrameGrabber(index, cam["width"], cam["height"])
         return True
 
@@ -3498,14 +3510,42 @@ class App:
         except cv2.error:
             return True
 
-    def camera_gone(self) -> bool:
-        cam = self.config["camera"]
+    def start_probe(self) -> None:
+        if self._probe is not None and self._probe.is_alive():
+            return
+
+        def probe() -> None:
+            names = camera_names()
+            self._probe_result = (time.monotonic(), names, dict(CAMERA_UIDS))
+
+        self._probe = threading.Thread(target=probe, daemon=True)
+        self._probe.start()
+
+    def probe_since(self, asked: float) -> Optional[tuple[dict[int, str], dict[int, str]]]:
+        result = self._probe_result
+        if result is None or result[0] < asked:
+            self.start_probe()
+            return None
+        return result[1], result[2]
+
+    def camera_gone(self, now: float) -> Optional[bool]:
+        if self._gone_asked is None:
+            self._gone_asked = now
+            self.start_probe()
+            return None
+        found = self.probe_since(self._gone_asked)
+        if found is None:
+            return None
+        self._gone_asked = None
+        names, uids = found
         current = self.current_camera_name()
-        names = camera_names()
         self.cameras = names or self.cameras
-        if names and current:
-            return current not in names.values()
-        return bool(cam["require_external"] or not cam["auto_select"]) and resolve_camera(cam, self.max_scan, self.cameras) is None
+        if names:
+            if self.camera_uid and uids:
+                return self.camera_uid not in uids.values()
+            return bool(current) and current not in names.values()
+        cam = self.config["camera"]
+        return not cam["auto_select"] and cam["index"] is None
 
     def camera_menu_rows(self) -> list[tuple]:
         cam = self.config["camera"]
@@ -3691,8 +3731,12 @@ class App:
         cam = self.config["camera"]
         if not cam["auto_select"] or self.camera_index is None:
             return
-        if self._probe_names is not None:
-            names, self._probe_names = self._probe_names, None
+        if self._better_asked is not None:
+            found = self.probe_since(self._better_asked)
+            if found is None:
+                return
+            self._better_asked = None
+            names, _ = found
             self.cameras = names or self.cameras
             best = resolve_camera(cam, self.max_scan, self.cameras)
             if best is not None and best != self.camera_index and not is_builtin_camera(self.cameras.get(best, ""), cam["ignore_words"]):
@@ -3702,15 +3746,9 @@ class App:
         current = self.cameras.get(self.camera_index, "")
         if not is_builtin_camera(current, cam["ignore_words"]) or now - self._last_probe < CAMERA_PROBE_S:
             return
-        if self._probe is not None and self._probe.is_alive():
-            return
         self._last_probe = now
-
-        def probe() -> None:
-            self._probe_names = camera_names()
-
-        self._probe = threading.Thread(target=probe, daemon=True)
-        self._probe.start()
+        self._better_asked = now
+        self.start_probe()
 
     def current_tip(self) -> str:
         shown = self.shown_reason.get(self.level)
@@ -3829,6 +3867,8 @@ class App:
             if not self.paused and self.grabber is not None:
                 fid, latest, frame_time = self.grabber.latest()
                 camera_ok = latest is not None and loop_start - frame_time < 3.0
+                if camera_ok:
+                    self._gone_asked = None
                 if camera_ok and fid != last_fid:
                     last_fid = fid
                     last_frame_seen = loop_start
@@ -3878,8 +3918,10 @@ class App:
                 landmarks = None
                 stalled = loop_start - last_frame_seen
                 if stalled > 6.0 and loop_start - last_gone_check > 5.0:
-                    last_gone_check = loop_start
-                    if self.camera_gone():
+                    gone = self.camera_gone(loop_start)
+                    if gone is not None:
+                        last_gone_check = loop_start
+                    if gone:
                         result = "lost"
                         break
                 if stalled > 8.0 and loop_start - last_reopen > 8.0 and self.camera_index is not None:
