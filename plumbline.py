@@ -72,7 +72,7 @@ DEFAULT_CONFIG = {
         "mirror": True,
         "max_scan": 6,
     },
-    "display": {"width": 1024, "height": 600, "x": None, "y": None, "fullscreen": False, "video_fit": "fill", "auto_place": True, "auto_fullscreen": True},
+    "display": {"width": 1024, "height": 600, "x": None, "y": None, "fullscreen": False, "video_fit": "fill", "camera_view": "figure", "auto_place": True, "auto_fullscreen": True},
     "processing": {"fps": 15, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},
     "posture": {
         "view": "front",
@@ -1317,6 +1317,16 @@ C_EYE_SOFT = bgr("D7E7F5")
 C_PAUSE_BG = bgr("101318")
 C_PAUSE_RING = bgr("3A414C")
 C_CHIP = bgr("1A1E24")
+C_FIG_BG = bgr("0E1116")
+C_FIG_GRID = bgr("1A1F26")
+PEEK_S = 8.0
+FIGURE_CAPTION = {
+    "neck": "Head lower than your ghost",
+    "phone": "Looking down at your phone",
+    "lean": "Leaning toward the screen",
+    "shoulders": "Shoulders not level",
+    "head_tilt": "Head tilted to one side",
+}
 COLOR = {GOOD: C_GOOD, WARN: C_CHECK, BAD: C_BAD, None: C_NEUTRAL}
 LABEL = {GOOD: "Good", WARN: "Check", BAD: "Slouch", None: "No person"}
 FONT = cv2.FONT_HERSHEY_DUPLEX
@@ -1331,6 +1341,7 @@ KEY_HELP = [
     ("I", "Info: how it works, privacy"),
     ("N", "Next camera"),
     ("G", "GoPro front-screen alerts"),
+    ("V", "Peek at the real camera for 8 s"),
     ("F", "Fullscreen"),
     ("?", "Show / hide this help"),
     ("Q", "Quit Plumbline"),
@@ -1398,6 +1409,9 @@ class HudState:
     camera_menu: list = field(default_factory=list)
     framing: Optional[str] = None
     edge: bool = False
+    camera_view: str = "figure"
+    peek: bool = False
+    ghost: Optional[dict] = None
     unsure: bool = False
     calibrated_at: Optional[str] = None
     on_call: bool = False
@@ -1412,6 +1426,7 @@ class Hud:
         self.w, self.h = width, height
         self.mirror = mirror
         self.fit = fit
+        self.tile_mode = ""
         self.s = min(width / self.W, height / self.H)
         self.ox = (width - self.W * self.s) / 2
         self.oy = (height - self.H * self.s) / 2
@@ -1763,28 +1778,127 @@ class Hud:
         kind = kind or {GOOD: "check", WARN: "bang", BAD: "up"}.get(level, "dash")
         self.glyph(img, kind, cx, cy, r * 0.55, C_INK)
 
-    def place_video(self, canvas, frame):
+    def video_transform(self, shape):
         x0, y0, x1, y1 = self.X(self.VX0), self.Y(self.VY0), self.X(self.VX1), self.Y(self.VY1)
         vw, vh = x1 - x0, y1 - y0
-        fh, fw = frame.shape[:2]
-        if self.mirror:
-            frame = cv2.flip(frame, 1)
+        fh, fw = shape[:2]
         scale = min(vw / fw, vh / fh) if self.fit == "fit" else max(vw / fw, vh / fh)
         rw, rh = max(1, int(round(fw * scale))), max(1, int(round(fh * scale)))
+        offx, offy = (rw - vw) // 2, (rh - vh) // 2
+
+        def to_canvas(nx: float, ny: float) -> tuple[int, int]:
+            nx = 1 - nx if self.mirror else nx
+            return int(x0 + nx * rw - offx), int(y0 + ny * rh - offy)
+
+        return x0, y0, x1, y1, scale, rw, rh, offx, offy, to_canvas
+
+    def place_figure(self, canvas, shape):
+        x0, y0, x1, y1, *_, to_canvas = self.video_transform(shape)
+        area = canvas[y0:y1, x0:x1]
+        area[:] = C_FIG_BG
+        step = self.L(43)
+        for gx in range(self.L(28), x1 - x0, step):
+            cv2.line(area, (gx, 0), (gx, y1 - y0), C_FIG_GRID, 1)
+        for gy in range(self.L(22), y1 - y0, step):
+            cv2.line(area, (0, gy), (x1 - x0, gy), C_FIG_GRID, 1)
+        self.round_corners(area, self.L(14))
+        return to_canvas
+
+    def dashed_circle(self, img, center, r: int, color, thick: int) -> None:
+        for a in range(0, 360, 30):
+            cv2.ellipse(img, center, (r, r), 0, a, a + 15, color, thick, cv2.LINE_AA)
+
+    def draw_figure(self, canvas, lm, to_canvas, st: HudState, min_vis: float, x0, y0, x1, y1) -> None:
+        color = self.level_color
+        fig_bg = C_FIG_BG
+
+        def soft(c, k: float):
+            return tuple(int(c[i] * k + fig_bg[i] * (1 - k)) for i in range(3))
+
+        g = st.ghost or {}
+        ghost_col = soft(C_NEUTRAL if st.unsure else C_EYE, 0.6)
+        if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
+            gl = to_canvas(g["mid_x"] - g["shoulder_width"] / 2, g["shoulder_y"])
+            gr = to_canvas(g["mid_x"] + g["shoulder_width"] / 2, g["shoulder_y"])
+            gh = to_canvas(g["mid_x"], g["ear_y"])
+            gr_px = max(self.L(8), int(abs(gr[0] - gl[0]) * 0.2))
+            thin = self.L(2)
+            self.dashed_circle(canvas, gh, gr_px, ghost_col, thin)
+            self.dashed(canvas, (gh[0], gh[1] + gr_px), (gh[0], gl[1]), ghost_col, thin, self.L(4), self.L(4))
+            self.dashed(canvas, gl, gr, ghost_col, thin, self.L(4), self.L(4))
+        pts = {}
+        if lm is not None:
+            pts = {i: to_canvas(lm[i].x, lm[i].y) for i in (L_EAR, R_EAR, L_SHOULDER, R_SHOULDER) if visibility(lm, i) >= min_vis and in_frame(lm, i)}
+        ears = [pts[i] for i in (L_EAR, R_EAR) if i in pts]
+        bubble = None
+        if ears and L_SHOULDER in pts and R_SHOULDER in pts:
+            ls, rs = pts[L_SHOULDER], pts[R_SHOULDER]
+            hx = sum(p[0] for p in ears) // len(ears)
+            hy = sum(p[1] for p in ears) // len(ears)
+            mx, my = (ls[0] + rs[0]) // 2, (ls[1] + rs[1]) // 2
+            r = max(self.L(8), int(math.hypot(ls[0] - rs[0], ls[1] - rs[1]) * 0.2))
+            issue = st.issue if st.level in (WARN, BAD) and not st.unsure else None
+            glow = soft(color, 0.3)
+            if issue in ("neck", "phone", "lean"):
+                cv2.line(canvas, (hx, hy + r), (mx, my), glow, self.L(16), cv2.LINE_AA)
+            if issue == "shoulders":
+                cv2.line(canvas, ls, rs, glow, self.L(14), cv2.LINE_AA)
+            if issue == "head_tilt":
+                cv2.circle(canvas, (hx, hy), r + self.L(6), glow, self.L(8), cv2.LINE_AA)
+            cv2.circle(canvas, (hx, hy), r, soft(color, 0.14), -1, cv2.LINE_AA)
+            cv2.circle(canvas, (hx, hy), r, color, self.L(3), cv2.LINE_AA)
+            cv2.line(canvas, (hx, hy + r), (mx, my), color, self.L(5), cv2.LINE_AA)
+            cv2.line(canvas, ls, rs, color, self.L(5), cv2.LINE_AA)
+            for p in (ls, rs):
+                cv2.circle(canvas, p, self.L(5), C_INK, -1, cv2.LINE_AA)
+                cv2.circle(canvas, p, self.L(5), color, self.L(2), cv2.LINE_AA)
+            left, right = sorted((ls, rs))
+            slope = math.degrees(math.atan2(right[1] - left[1], max(1, right[0] - left[0])))
+            base = float(g.get("shoulder_tilt") or 0.0) * (-1 if self.mirror else 1)
+            bubble = slope - base
+        cx = (x0 + x1) / 2
+        by = y1 - 60
+        self.box(canvas, cx - 70, by - 8, cx + 70, by + 8, 8, C_TILE)
+        for sx in (cx - 10, cx + 10):
+            cv2.line(canvas, (self.X(sx), self.Y(by - 8)), (self.X(sx), self.Y(by + 8)), C_PAUSE_RING, 1, cv2.LINE_AA)
+        bcol, bx = C_NEUTRAL, cx
+        if bubble is not None:
+            bx = cx - max(-1.0, min(1.0, bubble / 8.0)) * 52
+            if not st.unsure:
+                shoulders_bad = st.issue == "shoulders" and st.level in (WARN, BAD)
+                bcol = color if shoulders_bad else C_GOOD if abs(bubble) < 3 else C_CHECK
+        cv2.circle(canvas, (self.X(bx), self.Y(by)), self.L(6), bcol, -1, cv2.LINE_AA)
+        self.text(canvas, "YOU vs GHOST", x0 + 14, y0 + 24, 10, C_NEUTRAL, 2)
+        self.pill(canvas, "V  camera", x1 - 50, y0 + 20, 10, C_DIM, C_CHIP, pad=10)
+        if st.toast:
+            return
+        if st.unsure:
+            caption = "Ghost is from your old spot"
+        elif not st.calibrated:
+            caption = "Calibrate to set your ghost"
+        elif not pts or st.level is None:
+            caption = "Shoulders out of view" if st.framing == "shoulders" else "Sit in front of the camera"
+        elif st.level == GOOD:
+            caption = "Lined up with your ghost"
+        else:
+            caption = FIGURE_CAPTION.get(st.issue or "", st.tip)
+        self.box(canvas, x0 + 12, y1 - 42, x1 - 12, y1 - 10, 10, C_TILE)
+        cv2.circle(canvas, (self.X(x0 + 30), self.Y(y1 - 26)), self.L(5), color if pts else C_NEUTRAL, -1, cv2.LINE_AA)
+        self.text(canvas, caption, x0 + 44, y1 - 21, 13, C_TEXT, 2, max_w=x1 - x0 - 64)
+
+    def place_video(self, canvas, frame):
+        x0, y0, x1, y1, scale, rw, rh, offx, offy, to_canvas = self.video_transform(frame.shape)
+        vw, vh = x1 - x0, y1 - y0
+        if self.mirror:
+            frame = cv2.flip(frame, 1)
         resized = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
         area = canvas[y0:y1, x0:x1]
-        offx, offy = (rw - vw) // 2, (rh - vh) // 2
         src = resized[max(0, offy) : max(0, offy) + vh, max(0, offx) : max(0, offx) + vw]
         dx, dy = max(0, -offx), max(0, -offy)
         if src.shape[0] < vh or src.shape[1] < vw:
             area[:] = C_VIDEO
         area[dy : dy + src.shape[0], dx : dx + src.shape[1]] = src
         self.round_corners(area, self.L(14))
-
-        def to_canvas(nx: float, ny: float) -> tuple[int, int]:
-            nx = 1 - nx if self.mirror else nx
-            return int(x0 + nx * rw - offx), int(y0 + ny * rh - offy)
-
         return to_canvas
 
     def draw_pose(self, canvas, lm, to_canvas, color, min_vis: float, st: HudState) -> None:
@@ -2141,7 +2255,13 @@ class Hud:
 
     def camera_tile(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float, x0, y0, x1, y1) -> None:
         with self.video_rect(x0, y0, x1, y1):
+            if mode in ("live", "slouch", "eye") and frame is not None and st.camera_view == "figure" and not st.peek:
+                self.tile_mode = "figure"
+                to_canvas = self.place_figure(canvas, frame.shape)
+                self.draw_figure(canvas, landmarks, to_canvas, st, min_vis, x0, y0, x1, y1)
+                return
             if mode in ("live", "slouch", "eye") and frame is not None:
+                self.tile_mode = "photo"
                 to_canvas = self.place_video(canvas, frame)
                 if landmarks is not None:
                     self.draw_pose(canvas, landmarks, to_canvas, self.level_color, min_vis, st)
@@ -2273,7 +2393,7 @@ class Hud:
         ("Decide", "A change must hold 1.2 s to show. The chime", "waits for your delay (half when on phone)."),
     )
     INFO_PRIVACY = (
-        ("Video stays on this Mac", "Never uploaded. Never saved to disk."),
+        ("Video stays on this Mac", "Never uploaded or saved. Tile shows a figure, not your face."),
         ("No account, no tracking", "No analytics, no ads, no cloud."),
         ("Internet: once", "Pose model download from Google. GoPro talks over the USB cable."),
         ("Saved: numbers only", "config.json: settings, calibration. history.json: minutes per day."),
@@ -2638,6 +2758,7 @@ class App:
         self.framing: Optional[str] = None
         self.edge = False
         self.last_metrics_at = 0.0
+        self.peek_until = 0.0
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2784,6 +2905,8 @@ class App:
             {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
              "options": [(k, k.capitalize(), k == level) for k in ("low", "normal", "high")]},
             {"col": 1, "kind": "segment", "label": "Camera", "action": "set:camera", "options": camera_options},
+            {"col": 1, "kind": "segment", "label": "Camera tile", "action": "set:camera_view",
+             "options": [(k, k.capitalize(), k == cfg["display"].get("camera_view", "figure")) for k in ("figure", "photo")]},
             {"col": 1, "kind": "header", "label": "SOUND"},
             {"col": 1, "kind": "segment", "label": "Alert sound", "action": "set:sound_style",
              "options": [(k, v[0], k == self.alerter.style) for k, v in SOUND_STYLES.items()]},
@@ -2822,6 +2945,9 @@ class App:
         elif key == "sound_style" and op.startswith("=") and op[1:] in SOUND_STYLES:
             cfg["alerts"]["sound"] = op[1:]
             self.alerter.chime("slouch", force=True)
+        elif key == "camera_view" and op[1:] in ("figure", "photo"):
+            cfg["display"]["camera_view"] = op[1:]
+            self.peek_until = 0.0
         elif key == "sensitivity" and op.startswith("=") and op[1:] in SENSITIVITY:
             factor = SENSITIVITY[op[1:]]
             cfg["posture"]["sensitivity"] = op[1:]
@@ -3150,6 +3276,8 @@ class App:
             self.toggle_mute()
         elif ch == "g":
             self.toggle_gopro()
+        elif ch == "v":
+            self.toggle_peek(now)
         elif self.paused:
             return True
         elif ch == "c":
@@ -3162,6 +3290,15 @@ class App:
         elif ch == "n":
             self.next_camera()
         return True
+
+    def toggle_peek(self, now: float) -> None:
+        if self.config["display"].get("camera_view", "figure") != "figure":
+            return
+        if now < self.peek_until:
+            self.peek_until = 0.0
+        else:
+            self.peek_until = now + PEEK_S
+            self.show_toast(f"Camera photo for {int(PEEK_S)} s", 2.0)
 
     def window_closed(self) -> bool:
         try:
@@ -3407,6 +3544,9 @@ class App:
             camera_menu=self.camera_menu_rows() if self.camera_menu_open else [],
             framing=self.framing if self.level is None else None,
             edge=self.edge,
+            camera_view=self.config["display"].get("camera_view", "figure"),
+            peek=now < self.peek_until,
+            ghost=baseline or None,
             calibrated_at=baseline.get("calibrated_at"),
             on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )

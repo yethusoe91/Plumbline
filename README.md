@@ -61,6 +61,7 @@ Everything runs on your machine. The only network call is a one-time download of
 - **Video calls.** macOS usually shares the camera, so monitoring continues during a call with chimes muted. If the call app takes the camera, the dashboard shows **On a call** and resumes by itself afterwards.
 - **Looking down at a phone.** When your nose drops well below your ears (head pitched down), the tip becomes "Lift your phone to eye level" and the chime comes after half the delay, because your eyes are not on the screen. Needs a calibration made with this version.
 - **iPhone as camera (Continuity Camera).** No GoPro? Mount an iPhone (iOS 16+, same Apple ID, Wi-Fi and Bluetooth on) near the monitor, landscape, at eye height, on a charger. It works with the MacBook lid closed on an external display. **Auto** picks the GoPro first, then the iPhone; the iPhone's "Desk View" camera is never used. Android works through a virtual-webcam app such as DroidCam or Camo.
+- **Figure view (no photo).** The camera tile draws only a simple figure (head, neck, shoulder bar) from the pose points, over a dashed blue "ghost" of your calibrated posture, plus a bubble level for the shoulders. No face or room on screen, safe for screen sharing. Press `V` to see the real camera for 8 s, or set **Camera tile: Photo** in Settings.
 - **Camera menu.** Click the camera name in the top bar to switch camera (Auto, HERO9, iPhone, FaceTime). Esc or a click outside closes it.
 - **New camera → recalibrate.** Calibration remembers its camera. On a different camera, or when you sit in a clearly different place, the dashboard shows only a blue **Recalibrate** card: no posture verdict, no chime and nothing counted until you recalibrate, because the old baseline would give wrong answers.
 - **Can't see you.** If your shoulders are outside the image (e.g. the MacBook camera sees only your face), it says so instead of guessing.
@@ -94,6 +95,7 @@ Everything runs on your machine. The only network call is a one-time download of
 | `F` | Toggle fullscreen on the display the window is on (saved) |
 | `N` | Switch to the next camera; pins it and turns auto-select off (saved) |
 | `G` | Turn GoPro front-screen alerts on / off (saved) |
+| `V` | Show the real camera photo for 8 s (figure view) |
 | `?` | Show / hide the keys help |
 | `Q` / `Esc` | Quit |
 
@@ -241,6 +243,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `display.x/y` | null | Window position |
 | `display.fullscreen` | false | Start fullscreen |
 | `display.video_fit` | `fill` | `fill` crops to fill, `fit` letterboxes |
+| `display.camera_view` | `figure` | `figure` draws you as a figure over your calibrated ghost; `photo` shows the camera image |
 | `display.auto_place` | true | Move to the secondary display when no x/y is set |
 | `display.auto_fullscreen` | true | Go fullscreen when auto-placed on a secondary display |
 | `processing.fps` | 15 | Processing cap; 10 is plenty and lowers CPU |
