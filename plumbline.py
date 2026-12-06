@@ -2475,9 +2475,10 @@ class Hud:
             rows = [
                 ("Stand up", until(stand), C_CHECK if stand is not None and stand <= 0 else C_TEXT),
                 ("Eye break", "now" if st.eye_left is not None else until(st.eye_next_s), C_EYE if st.eye_left is not None else C_TEXT),
-                ("Chimes", f"On {DOT} {st.sound_name}" if st.sound_on else st.sound_note, C_TEXT if st.sound_on else C_CHECK),
             ]
-        row_h = (y1 - y0 - 40) / 3
+            if not st.sound_on and st.sound_note != "Muted":
+                rows.append(("Chimes", st.sound_note, C_CHECK))
+        row_h = (y1 - y0 - 40) / max(2, len(rows))
         for i, (label, value, color) in enumerate(rows):
             ry = y0 + 36 + i * row_h
             if i:
