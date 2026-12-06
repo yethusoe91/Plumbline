@@ -219,9 +219,35 @@ def probe_cameras(max_index: int, width: int, height: int) -> list[CameraInfo]:
     return found
 
 
-def pick_camera(cameras: list[CameraInfo]) -> Optional[int]:
+PREFERRED_CAMERA_WORDS = ("gopro", "hero")
+
+
+def camera_names() -> dict[int, str]:
+    if SYSTEM != "Darwin":
+        return {}
+    try:
+        out = subprocess.run(["system_profiler", "SPCameraDataType"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    devices, name = [], None
+    for line in out.splitlines():
+        stripped = line.strip()
+        if line.startswith("    ") and not line.startswith("      ") and stripped.endswith(":"):
+            name = stripped[:-1]
+        elif stripped.startswith("Unique ID:") and name:
+            devices.append((stripped.split(":", 1)[1].strip(), name))
+            name = None
+    return {i: n for i, (_, n) in enumerate(sorted(devices))}
+
+
+def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[int]:
     live = [c for c in cameras if not c.black] or cameras
-    return max(live, key=lambda c: c.index).index if live else None
+    if not live:
+        return None
+    preferred = [c for c in live if any(w in names.get(c.index, "").lower() for w in PREFERRED_CAMERA_WORDS)]
+    if preferred:
+        return preferred[0].index
+    return max(live, key=lambda c: c.index).index
 
 
 class FrameGrabber:
@@ -301,7 +327,7 @@ class PoseDetector:
         options = vision.PoseLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(ensure_model(model))),
             running_mode=vision.RunningMode.VIDEO,
-            num_poses=1,
+            num_poses=2,
             min_pose_detection_confidence=0.5,
             min_pose_presence_confidence=0.5,
             min_tracking_confidence=0.5,
@@ -326,7 +352,8 @@ class PoseDetector:
         self._last_ts = ts
         if not result.pose_landmarks:
             return None
-        return result.pose_landmarks[0], rgb.shape[1], rgb.shape[0]
+        nearest = max(result.pose_landmarks, key=lambda lm: abs(lm[L_SHOULDER].x - lm[R_SHOULDER].x))
+        return nearest, rgb.shape[1], rgb.shape[0]
 
     def close(self) -> None:
         with silenced_stderr():
@@ -1149,11 +1176,12 @@ def main() -> None:
 
     if args.list_cameras:
         cameras = probe_cameras(max_scan, cam["width"], cam["height"])
+        names = camera_names()
         if not cameras:
             print(f"No working cameras found. {CAMERA_HINT}")
         for c in cameras:
             note = "  (black frame - is the GoPro Webcam app streaming?)" if c.black else ""
-            print(f"  index {c.index}: {c.width}x{c.height}{note}")
+            print(f"  index {c.index}: {names.get(c.index, '?')} {c.width}x{c.height}{note}")
         return
 
     persist = False
@@ -1193,9 +1221,10 @@ def main() -> None:
             print("[camera] none yet - waiting (click Allow if macOS asks for camera access)...")
             time.sleep(3)
             cameras = probe_cameras(max_scan, cam["width"], cam["height"])
+        names = camera_names()
         for c in cameras:
-            print(f"  index {c.index}: {c.width}x{c.height}{'  (black)' if c.black else ''}")
-        index = pick_camera(cameras)
+            print(f"  index {c.index}: {names.get(c.index, '?')} {c.width}x{c.height}{'  (black)' if c.black else ''}")
+        index = pick_camera(cameras, names)
         if index is None:
             raise SystemExit(f"No camera found. {CAMERA_HINT}")
         print(f"[camera] using index {index} (override with --camera N, or press N in the app)")
