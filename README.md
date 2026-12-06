@@ -31,7 +31,7 @@ Everything runs on your machine. The only network call is a one-time download of
   - **Side view mode** (`--view side`): true ear-over-shoulder angle from vertical, the most accurate forward-head measure.
 - Status border: **green** good, **yellow** check, **red** slouch. The border pulses once the slouch alert fires.
 - Debounced alerts:
-  - A status change must hold for 0.8 s before it shows.
+  - A status change must hold for 1.2 s before it shows.
   - The chime plays only after 10 s of continuous slouching; flickers back to good under 2 s don't reset the timer.
   - The chime repeats at most every 60 s.
 - Stand-up reminder after 45 min of continuous sitting: flashing banner, chime and desktop notification. The sitting timer resets after you leave the frame for 90 s.
@@ -235,7 +235,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `processing.model` | `lite` | `lite` or `full` |
 | `processing.smoothing` | 0.35 | EMA factor; lower is smoother but slower to react |
 | `posture.view` | `front` | `front` or `side` |
-| `posture.status_hold_s` | 0.8 | Time a status must hold before it shows |
+| `posture.status_hold_s` | 1.2 | Time a status must hold before it shows |
 | `posture.neck_drop_warn/bad` | 0.10 / 0.20 | Neck ratio drop vs baseline (10% / 20%) |
 | `posture.lean_in_warn/bad` | 0.10 / 0.20 | Shoulder width growth vs baseline |
 | `posture.shoulder_tilt_warn/bad` | 4 / 8 | Degrees |

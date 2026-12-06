@@ -79,7 +79,7 @@ DEFAULT_CONFIG = {
     "processing": {"fps": 15, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},
     "posture": {
         "view": "front",
-        "status_hold_s": 0.8,
+        "status_hold_s": 1.2,
         "neck_drop_warn": 0.10,
         "neck_drop_bad": 0.20,
         "lean_in_warn": 0.10,
@@ -1264,6 +1264,25 @@ class Hud:
         self.buttons: list[tuple[float, float, float, float, str]] = []
         self.hover: Optional[tuple[float, float]] = None
         self.now = 0.0
+        self.shown_color: Optional[np.ndarray] = None
+        self.level_color = C_NEUTRAL
+        self.coach_issue: Optional[str] = None
+        self.coach_start = 0.0
+        self._coach_candidate: Optional[str] = None
+        self._coach_candidate_since = 0.0
+
+    def update_coach(self, st: "HudState", now: float) -> None:
+        wanted = st.issue if st.level in (WARN, BAD) else None
+        if wanted == self.coach_issue:
+            self._coach_candidate = None
+            return
+        if wanted != self._coach_candidate:
+            self._coach_candidate = wanted
+            self._coach_candidate_since = now
+        elif now - self._coach_candidate_since >= 2.5:
+            self.coach_issue = wanted
+            self.coach_start = now
+            self._coach_candidate = None
 
     def to_design(self, px: int, py: int) -> tuple[float, float]:
         return (px - self.ox) / self.s, (py - self.oy) / self.s
@@ -1313,7 +1332,7 @@ class Hud:
 
     def coach_card(self, canvas, x0, y0, x1, y1, issue: Optional[str], now: float, bg, fg, sub) -> None:
         self.box(canvas, x0, y0, x1, y1, 12, bg)
-        b = self.coach_blend(now)
+        b = self.coach_blend(now - self.coach_start)
         guide = self.mix(C_BAD, C_GOOD, b)
         art_w = min(170.0, (x1 - x0) * 0.5)
         ax0, ay0, ax1, ay1 = x0 + 8, y0 + 8, x0 + 8 + art_w, y1 - 8
@@ -1496,6 +1515,25 @@ class Hud:
             self.shade(img, x0, cy - half_h, x1, cy + half_h, half_h, bg, alpha)
         self.text(img, text, cx, cy + size * 0.36, size, fg, weight, align="center")
 
+    def round_corners(self, area: np.ndarray, r: int) -> None:
+        if r <= 0:
+            return
+        key = ("corner", r)
+        if key not in self._masks:
+            patch = np.zeros((r, r), dtype=np.uint8)
+            cv2.circle(patch, (r, r), r, 255, -1, cv2.LINE_AA)
+            self._masks[key] = (patch < 128)
+        outside = self._masks[key]
+        h, w = area.shape[:2]
+        for ys, xs, flip in ((slice(0, r), slice(0, r), (False, False)), (slice(0, r), slice(w - r, w), (False, True)),
+                             (slice(h - r, h), slice(0, r), (True, False)), (slice(h - r, h), slice(w - r, w), (True, True))):
+            m = outside
+            if flip[0]:
+                m = m[::-1]
+            if flip[1]:
+                m = m[:, ::-1]
+            area[ys, xs][m] = C_BG
+
     def rounded_mask(self, w: int, h: int, r: int) -> np.ndarray:
         key = (w, h, r)
         if key not in self._masks:
@@ -1565,13 +1603,14 @@ class Hud:
         scale = min(vw / fw, vh / fh) if self.fit == "fit" else max(vw / fw, vh / fh)
         rw, rh = max(1, int(round(fw * scale))), max(1, int(round(fh * scale)))
         resized = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
-        area = np.full((vh, vw, 3), C_VIDEO, dtype=np.uint8)
+        area = canvas[y0:y1, x0:x1]
         offx, offy = (rw - vw) // 2, (rh - vh) // 2
         src = resized[max(0, offy) : max(0, offy) + vh, max(0, offx) : max(0, offx) + vw]
         dx, dy = max(0, -offx), max(0, -offy)
+        if src.shape[0] < vh or src.shape[1] < vw:
+            area[:] = C_VIDEO
         area[dy : dy + src.shape[0], dx : dx + src.shape[1]] = src
-        mask = self.rounded_mask(vw, vh, self.L(14))
-        canvas[y0:y1, x0:x1][mask] = area[mask]
+        self.round_corners(area, self.L(14))
 
         def to_canvas(nx: float, ny: float) -> tuple[int, int]:
             nx = 1 - nx if self.mirror else nx
@@ -1661,7 +1700,7 @@ class Hud:
 
     def panel_live(self, canvas, st: HudState, eye_mode: bool) -> None:
         x0, x1 = self.PX0 + 10, self.PX1 - 8
-        color = COLOR[st.level]
+        color = self.level_color
         self.status_badge(canvas, st.level, x0 + 20, 55, 20, color)
         self.text(canvas, LABEL[st.level], x0 + 52, 76, 60, color, 3, max_w=x1 - x0 - 52)
         tip = st.tip
@@ -1691,8 +1730,7 @@ class Hud:
         fill = (x1 - 28 - x0) * min(1.0, ratio)
         if fill > 3:
             self.box(canvas, x0 + 14, 306, x0 + 14 + fill, 312, 3, sit_color)
-        issue = st.issue if st.level in (WARN, BAD) else None
-        self.coach_card(canvas, x0, 336, x1, 494, issue, self.now, C_TILE, C_TEXT, C_DIM)
+        self.coach_card(canvas, x0, 336, x1, 494, self.coach_issue, self.now, C_TILE, C_TEXT, C_DIM)
         mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
         actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"), ("Hide", "hide"))
         gap = 6
@@ -1713,7 +1751,7 @@ class Hud:
         self.text(canvas, "DO THIS", x0 + 16, 236, 12, C_INK, 2)
         self.text(canvas, st.tip, x0 + 16, 268, 24, C_INK, 3, max_w=x1 - x0 - 32)
         self.text(canvas, st.sub_tip, x0 + 16, 296, 14, C_INK, 2, max_w=x1 - x0 - 32)
-        self.coach_card(canvas, x0, 330, x1, 520, st.issue, self.now, bgr("33191A"), (255, 255, 255), C_SLOUCH_SOFT)
+        self.coach_card(canvas, x0, 330, x1, 520, self.coach_issue or st.issue, self.now, bgr("33191A"), (255, 255, 255), C_SLOUCH_SOFT)
         if not st.sound_on:
             note = f"{st.sound_note} {DOT} no chime"
         elif st.chime_next_s is not None:
@@ -1855,9 +1893,18 @@ class Hud:
         self.text(canvas, "Press ? to close", 60, 540, 14, C_DIM, 1)
 
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
-        canvas = np.full((self.h, self.w, 3), C_BG, dtype=np.uint8)
+        canvas = np.empty((self.h, self.w, 3), dtype=np.uint8)
+        canvas[:] = C_BG
         self.buttons = []
+        dt_s = min(0.5, max(0.0, now - self.now)) if self.now else 0.0
         self.now = now
+        target = np.array(COLOR[st.level], dtype=np.float64)
+        if self.shown_color is None:
+            self.shown_color = target
+        else:
+            self.shown_color = self.shown_color + (target - self.shown_color) * (1 - math.exp(-dt_s / 0.12))
+        self.level_color = tuple(int(c) for c in self.shown_color)
+        self.update_coach(st, now)
         if st.show_history:
             mode = "history"
         elif st.paused:
@@ -1885,7 +1932,7 @@ class Hud:
             if frame is not None:
                 to_canvas = self.place_video(canvas, frame)
                 if landmarks is not None:
-                    self.draw_pose(canvas, landmarks, to_canvas, COLOR[st.level], min_vis, st)
+                    self.draw_pose(canvas, landmarks, to_canvas, self.level_color, min_vis, st)
             else:
                 self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_VIDEO)
             cx = (self.VX0 + self.VX1) / 2
@@ -1898,14 +1945,14 @@ class Hud:
                 self.pill(canvas, "No person detected", cx, 260, 20, C_TEXT, C_BG, alpha=0.8, weight=2, pad=16)
             if st.break_s > 0 and st.sit_s >= st.break_s:
                 self.pill(canvas, f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", cx, self.VY1 - 108, 16, C_INK, C_CHECK, weight=3, pad=16)
-            self.draw_strip(canvas, st, COLOR[st.level] if st.level is not None else None)
+            self.draw_strip(canvas, st, self.level_color if st.level is not None else None)
             if slouching:
                 self.panel_slouch(canvas, st)
             else:
                 self.panel_live(canvas, st, False)
 
         if mode in ("live", "eye") and not slouching:
-            border_color, border = (C_EYE if mode == "eye" else COLOR[st.level]), 3
+            border_color, border = (C_EYE if mode == "eye" else self.level_color), 3
         elif slouching:
             border_color, border = C_BAD, 6
         else:
