@@ -27,6 +27,7 @@ ICON_FOR = {
 }
 ACCESSORY_POLICY = 1
 ICON_POINTS = 15
+LIVE_POINTS = 22
 SLOUCH_STEPS = 6
 TITLE_POINTS = 11
 FIGURE_POINTS = (172, 112)
@@ -121,10 +122,10 @@ class PlumblineMenu(rumps.App):
             self.quit_item,
         ]
 
-    def set_icon(self, path: Path) -> None:
+    def set_icon(self, path: Path, points: float = ICON_POINTS) -> None:
         self.icon = str(path)
         if self._icon_nsimage is not None:
-            self._icon_nsimage.setSize_((ICON_POINTS, ICON_POINTS))
+            self._icon_nsimage.setSize_((points, points))
             try:
                 self._nsapp.setStatusBarIcon()
             except AttributeError:
@@ -181,7 +182,7 @@ class PlumblineMenu(rumps.App):
                 icon = candidate
         if str(icon) != self.icon or not self.sized:
             self.sized = True
-            self.set_icon(icon)
+            self.set_icon(icon, LIVE_POINTS if ".menubar_live_" in str(icon) else ICON_POINTS)
         pct = state.get("today_pct")
         if status == "paused":
             self.set_title("")

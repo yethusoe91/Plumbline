@@ -2773,28 +2773,37 @@ class CommandInbox:
         return commands
 
 
-LIVE_ICON_PX = 36
-MAX_SWING = 22.0
+LIVE_ICON_PX = 44
+MAX_SWING = 27.0
+C_TARGET = bgr("8A929E")
 
 
 def plumb_icon(color_bgr, swing_deg: float, drop: float) -> np.ndarray:
     k = 4
     n = LIVE_ICON_PX * k
     img = np.zeros((n, n, 4), np.uint8)
-    pivot = np.array([n / 2, 1.5 * k])
-    length = (12 - 5 * max(0.0, min(1.0, drop))) * k
+    pivot = np.array([n / 2, 3.0 * k])
+    length = (13 - 8 * max(0.0, min(1.0, drop))) * k
     a = math.radians(max(-MAX_SWING, min(MAX_SWING, swing_deg)))
     axis = np.array([math.sin(a), math.cos(a)])
     side = np.array([axis[1], -axis[0]])
     end = pivot + axis * length
-    string = (0xE1, 0xDA, 0xD5, 255)
-    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), string, int(2.6 * k), cv2.LINE_AA)
-    half, tall = 10 * k, 11 * k
-    top = end
+    half, tall = 10.5 * k, 12.5 * k
     mid = end + axis * tall
-    bottom = end + axis * tall * 2
-    diamond = np.array([top, mid + side * half, bottom, mid - side * half], np.int32)
-    cv2.fillPoly(img, [diamond], (int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2]), 255), cv2.LINE_AA)
+    diamond = np.array([end, mid + side * half, end + axis * tall * 2, mid - side * half], np.int32)
+    target = (int(n / 2), int(n - 3.5 * k))
+    ink = (16, 13, 11, 200)
+    color = (int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2]), 255)
+    grey = (int(C_TARGET[0]), int(C_TARGET[1]), int(C_TARGET[2]), 255)
+    p0, p1 = (int(n / 2 - 7 * k), int(pivot[1])), (int(n / 2 + 7 * k), int(pivot[1]))
+    cv2.line(img, p0, p1, ink, int(5 * k), cv2.LINE_AA)
+    cv2.circle(img, target, int(3.2 * k), ink, int(3.6 * k), cv2.LINE_AA)
+    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), ink, int(5 * k), cv2.LINE_AA)
+    cv2.polylines(img, [diamond], True, ink, int(2.4 * k), cv2.LINE_AA)
+    cv2.line(img, p0, p1, grey, int(2.6 * k), cv2.LINE_AA)
+    cv2.circle(img, target, int(3.2 * k), grey, int(1.6 * k), cv2.LINE_AA)
+    cv2.line(img, tuple(int(v) for v in pivot), tuple(int(v) for v in end), color, int(2.8 * k), cv2.LINE_AA)
+    cv2.fillPoly(img, [diamond], color, cv2.LINE_AA)
     return cv2.resize(img, (LIVE_ICON_PX, LIVE_ICON_PX), interpolation=cv2.INTER_AREA)
 
 
@@ -2802,7 +2811,7 @@ def posture_swing(metrics, baseline: Optional[dict], mirror: bool) -> tuple[floa
     if metrics is None or not baseline:
         return 0.0, 0.0
     swing = 0.0
-    for key, gain in (("shoulder_tilt", 2.5), ("head_roll", 1.2)):
+    for key, gain in (("shoulder_tilt", 3.5), ("head_roll", 1.6)):
         now, base = getattr(metrics, key, None), baseline.get(key)
         if now is not None and base is not None and abs((now - base) * gain) > abs(swing):
             swing = (now - base) * gain
@@ -2810,7 +2819,7 @@ def posture_swing(metrics, baseline: Optional[dict], mirror: bool) -> tuple[floa
     drop = 0.0
     neck, base_neck = metrics.neck_ratio, baseline.get("neck_ratio")
     if neck is not None and base_neck:
-        drop = max(0.0, min(1.0, (base_neck - neck) / base_neck / 0.3))
+        drop = max(0.0, min(1.0, (base_neck - neck) / base_neck / 0.25))
     return swing, drop
 
 

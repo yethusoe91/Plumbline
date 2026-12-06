@@ -581,11 +581,14 @@ def build_scenario() -> None:
         straight = P.plumb_icon(P.C_GOOD, 0, 0)
         right = P.plumb_icon(P.C_BAD, 20, 0)
         lifted = P.plumb_icon(P.C_BAD, 0, 1)
-        rows = lambda img: np.nonzero(img[:, :, 3].max(axis=1))[0].max()
-        check(abs(bob_x(straight) - 17.5) < 1 and bob_x(right) > bob_x(straight) + 3 and rows(lifted) < rows(straight), "plumb icon hangs straight when good, swings and lifts when off")
+        def rows(img):
+            rgb = img[:, :, :3].astype(int)
+            bob = (img[:, :, 3] > 128) & (rgb.max(axis=2) - rgb.min(axis=2) > 60)
+            return np.nonzero(bob.any(axis=1))[0].max()
+        check(abs(bob_x(straight) - (P.LIVE_ICON_PX - 1) / 2) < 1 and bob_x(right) > bob_x(straight) + 3 and rows(lifted) < rows(straight), "plumb icon hangs straight when good, swings and lifts when off")
         m = P.Metrics(neck_ratio=0.4, shoulder_tilt=6.0, head_roll=0.0)
         swing, drop = P.posture_swing(m, {"neck_ratio": 0.5, "shoulder_tilt": 0.0, "head_roll": 0.0}, False)
-        check(swing > 10 and 0.6 < drop < 0.7, "swing follows shoulder tilt, lift follows neck drop")
+        check(swing > 10 and 0.75 < drop < 0.85, "swing follows shoulder tilt, lift follows neck drop")
 
     at(t + 45.5, swing_check)
     at(t + 45.6, lambda: SIM.app.apply_setting("menubar.live_icon"))
