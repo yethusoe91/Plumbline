@@ -1813,6 +1813,48 @@ class Hud:
         for a in range(0, 360, 30):
             cv2.ellipse(img, center, (r, r), 0, a, a + 15, color, thick, cv2.LINE_AA)
 
+    def figure_transform(self, shape, lm, st: HudState, min_vis: float, x0, y0, x1, y1):
+        fh, fw = shape[:2]
+        xs, ys = [], []
+
+        def add(cx: float, cy: float, sw: float) -> None:
+            r = sw * 0.2
+            xs.extend((cx - sw / 2, cx + sw / 2, cx - r, cx + r))
+            ys.extend((cy - r * 1.3,))
+
+        g = st.ghost or {}
+        if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
+            sw = g["shoulder_width"] * fw
+            add(g["mid_x"] * fw, g["ear_y"] * fh, sw)
+            ys.append(g["shoulder_y"] * fh + sw * 0.06)
+        if lm is not None and all(visibility(lm, i) >= min_vis and in_frame(lm, i) for i in (L_SHOULDER, R_SHOULDER)):
+            ears = [i for i in (L_EAR, R_EAR) if visibility(lm, i) >= min_vis and in_frame(lm, i)]
+            if ears:
+                lx, ly = lm[L_SHOULDER].x * fw, lm[L_SHOULDER].y * fh
+                rx, ry = lm[R_SHOULDER].x * fw, lm[R_SHOULDER].y * fh
+                sw = math.hypot(lx - rx, ly - ry)
+                add(sum(lm[i].x for i in ears) / len(ears) * fw, sum(lm[i].y for i in ears) / len(ears) * fh, sw)
+                xs.extend((lx, rx))
+                ys.extend((ly + sw * 0.06, ry + sw * 0.06))
+        ax0, ax1, ay0, ay1 = x0 + 24, x1 - 24, y0 + 46, y1 - 80
+        if len(xs) >= 2 and len(ys) >= 2:
+            bw, bh = max(1.0, max(xs) - min(xs)), max(1.0, max(ys) - min(ys))
+            want = (min((ax1 - ax0) / bw, (ay1 - ay0) / bh), (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+            prev = getattr(self, "_fig_view", None)
+            if prev is None or abs(want[0] / prev[0] - 1) > 0.6:
+                self._fig_view = want
+            else:
+                self._fig_view = tuple(p + (w - p) * 0.15 for p, w in zip(prev, want))
+        view = getattr(self, "_fig_view", None) or (min((ax1 - ax0) / fw, (ay1 - ay0) / fh), fw / 2, fh / 2)
+        scale, cx_img, cy_img = view
+        acx, acy = (ax0 + ax1) / 2, (ay0 + ay1) / 2
+        flip = -1 if self.mirror else 1
+
+        def to_canvas(nx: float, ny: float) -> tuple[int, int]:
+            return self.X(acx + flip * (nx * fw - cx_img) * scale), self.Y(acy + (ny * fh - cy_img) * scale)
+
+        return to_canvas
+
     def draw_figure(self, canvas, lm, to_canvas, st: HudState, min_vis: float, x0, y0, x1, y1) -> None:
         color = self.level_color
         fig_bg = C_FIG_BG
@@ -1852,6 +1894,12 @@ class Hud:
                 cv2.circle(canvas, (hx, hy), r + self.L(6), glow, self.L(8), cv2.LINE_AA)
             cv2.circle(canvas, (hx, hy), r, soft(color, 0.14), -1, cv2.LINE_AA)
             cv2.circle(canvas, (hx, hy), r, color, self.L(3), cv2.LINE_AA)
+            for e in ears:
+                cv2.circle(canvas, e, self.L(4), color, -1, cv2.LINE_AA)
+            if lm is not None and visibility(lm, NOSE) >= min_vis and in_frame(lm, NOSE):
+                nose = to_canvas(lm[NOSE].x, lm[NOSE].y)
+                if math.hypot(nose[0] - hx, nose[1] - hy) < r * 1.2:
+                    cv2.circle(canvas, nose, self.L(5), color, -1, cv2.LINE_AA)
             cv2.line(canvas, (hx, hy + r), (mx, my), color, self.L(5), cv2.LINE_AA)
             cv2.line(canvas, ls, rs, color, self.L(5), cv2.LINE_AA)
             for p in (ls, rs):
@@ -2262,7 +2310,8 @@ class Hud:
         with self.video_rect(x0, y0, x1, y1):
             if mode in ("live", "slouch", "eye") and frame is not None and st.camera_view == "figure" and not st.peek:
                 self.tile_mode = "figure"
-                to_canvas = self.place_figure(canvas, frame.shape)
+                self.place_figure(canvas, frame.shape)
+                to_canvas = self.figure_transform(frame.shape, landmarks, st, min_vis, x0, y0, x1, y1)
                 self.draw_figure(canvas, landmarks, to_canvas, st, min_vis, x0, y0, x1, y1)
                 return
             if mode in ("live", "slouch", "eye") and frame is not None:
