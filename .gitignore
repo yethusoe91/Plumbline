@@ -13,3 +13,5 @@ menubar_icons/
 logs/
 .menubar_figure_*.png
 .menubar_live_*.png
+build/
+dist/

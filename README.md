@@ -17,6 +17,29 @@ Everything runs on your machine. The only network call is a one-time download of
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## Install the Mac app (no Python needed)
+
+1. Open `Plumbline-<version>-mac-arm64.dmg` and drag **Plumbline** to **Applications**. Apple silicon Macs only.
+2. Open Plumbline. The app is not notarized, so macOS blocks the first start. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Plumbline. Only needed once.
+3. Click **Allow** for the camera.
+
+Settings and history live in `~/Library/Application Support/Plumbline`.
+
+Build the `.dmg` yourself: `./install.sh && ./packaging/build_mac.sh` (output in `dist/`).
+
+## Quick install from source (macOS and Ubuntu)
+
+```bash
+git clone <repo-url> plumbline
+cd plumbline
+./install.sh            # add --login to start at login
+```
+
+- **macOS:** needs Python 3.10–3.12 (`brew install python@3.12` if missing). Builds `~/Applications/Plumbline.app`; open it from Spotlight. On first start click **Allow** for the camera.
+- **Ubuntu 22.04 / 24.04:** the script lists any missing `apt` packages and stops; install them and run it again. Then open Plumbline from the app menu.
+- Any webcam works. A small second screen is optional; without one the window opens on the main screen.
+- Remove: `./install.sh --uninstall` (keeps your settings and history).
+
 ## Features
 
 - **Waits for an external camera.** Plumbline stays idle, with no window and no camera use, until an external camera such as the GoPro is plugged in.
