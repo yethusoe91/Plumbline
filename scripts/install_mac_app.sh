@@ -21,7 +21,7 @@ fi
 
 if [[ ! -x "$REPO/.venv/bin/python" ]]; then
   echo "Creating virtualenv..."
-  python3.11 -m venv "$REPO/.venv"
+  "$(command -v python3.12 || command -v python3.11 || command -v python3)" -m venv "$REPO/.venv"
   "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
 fi
 
