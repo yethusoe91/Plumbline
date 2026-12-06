@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import copy
+import ctypes
+import datetime as dt
 import json
 import math
 import os
@@ -31,6 +33,8 @@ ROOT = Path(__file__).resolve().parent
 MODELS_DIR = ROOT / "models"
 SOUNDS_DIR = ROOT / "sounds"
 DEFAULT_CONFIG_PATH = ROOT / "config.json"
+HISTORY_PATH = ROOT / "history.json"
+LOCK_PATH = ROOT / ".plumbline.lock"
 SYSTEM = platform.system()
 CAMERA_HINT = (
     "Check: GoPro Webcam app shows the camera as connected; "
@@ -47,7 +51,17 @@ GOOD, WARN, BAD = 0, 1, 2
 NOSE, L_EAR, R_EAR, L_SHOULDER, R_SHOULDER = 0, 7, 8, 11, 12
 
 DEFAULT_CONFIG = {
-    "camera": {"index": None, "width": 1280, "height": 720, "mirror": True, "max_scan": 6},
+    "camera": {
+        "index": None,
+        "auto_select": True,
+        "require_external": True,
+        "ignore_words": ["facetime", "built-in", "desk view", "iphone"],
+        "poll_s": 5,
+        "width": 1280,
+        "height": 720,
+        "mirror": True,
+        "max_scan": 6,
+    },
     "display": {"width": 1024, "height": 600, "x": None, "y": None, "fullscreen": False, "video_fit": "fill", "auto_place": True, "auto_fullscreen": True},
     "processing": {"fps": 15, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},
     "posture": {
@@ -76,6 +90,10 @@ DEFAULT_CONFIG = {
         "break_after_min": 45,
         "break_repeat_min": 5,
         "away_reset_s": 90,
+        "auto_pause_on_lock": True,
+        "eye_break_min": 20,
+        "eye_break_s": 20,
+        "streak_toast_min": 20,
     },
     "calibration": {"seconds": 3.0, "baselines": {}},
 }
@@ -172,6 +190,55 @@ def find_mini_display(displays: list[Display]) -> Optional[Display]:
     return min(secondary, key=lambda d: d.width * d.height) if secondary else None
 
 
+class ScreenLockProbe:
+    def __init__(self):
+        self._ok = False
+        if SYSTEM != "Darwin":
+            return
+        try:
+            self._cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            self._cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            self._cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+            self._cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+            self._cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            self._cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+            self._cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            self._cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+            self._cf.CFRelease.argtypes = [ctypes.c_void_p]
+            self._key = self._cf.CFStringCreateWithCString(None, b"CGSSessionScreenIsLocked", 0x08000100)
+            self._ok = bool(self._key)
+        except (OSError, AttributeError):
+            self._ok = False
+
+    def locked(self) -> bool:
+        if not self._ok:
+            return False
+        session = self._cg.CGSessionCopyCurrentDictionary()
+        if not session:
+            return False
+        try:
+            value = self._cf.CFDictionaryGetValue(session, self._key)
+            return bool(value) and bool(self._cf.CFBooleanGetValue(value))
+        finally:
+            self._cf.CFRelease(session)
+
+
+def acquire_single_instance() -> Optional[object]:
+    try:
+        import fcntl
+    except ImportError:
+        return object()
+    handle = open(LOCK_PATH, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
 def quiet_opencv_logs() -> None:
     try:
         cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
@@ -238,6 +305,41 @@ def camera_names() -> dict[int, str]:
             devices.append((stripped.split(":", 1)[1].strip(), name))
             name = None
     return {i: n for i, (_, n) in enumerate(sorted(devices))}
+
+
+def is_builtin_camera(name: str, ignore_words: list[str]) -> bool:
+    lowered = name.lower()
+    return any(w in lowered for w in ignore_words)
+
+
+def resolve_camera(cam: dict, max_scan: int) -> Optional[int]:
+    names = camera_names()
+    if not names:
+        if not cam["auto_select"] and cam["index"] is not None:
+            return int(cam["index"])
+        return pick_camera(probe_cameras(max_scan, cam["width"], cam["height"]), {})
+    usable = {i: n for i, n in names.items() if not cam["require_external"] or not is_builtin_camera(n, cam["ignore_words"])}
+    if not usable:
+        return None
+    if not cam["auto_select"] and cam["index"] in usable:
+        return int(cam["index"])
+    preferred = [i for i, n in usable.items() if any(w in n.lower() for w in PREFERRED_CAMERA_WORDS)]
+    return preferred[0] if preferred else min(usable)
+
+
+def wait_for_camera(cam: dict, max_scan: int) -> int:
+    announced = False
+    while True:
+        index = resolve_camera(cam, max_scan)
+        if index is not None:
+            name = camera_names().get(index, f"index {index}")
+            print(f"[camera] using {name} (index {index})", flush=True)
+            return index
+        if not announced:
+            kind = "an external camera (e.g. GoPro)" if cam["require_external"] else "a camera"
+            print(f"[camera] waiting for {kind} to be connected...", flush=True)
+            announced = True
+        time.sleep(max(1.0, float(cam["poll_s"])))
 
 
 def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[int]:
@@ -460,6 +562,10 @@ class Assessment:
     rows: list[MetricRow]
 
 
+def side_word(delta: float) -> str:
+    return "left" if delta > 0 else "right"
+
+
 def grade(value: float, warn: float, bad: float) -> int:
     if value >= bad:
         return BAD
@@ -469,24 +575,26 @@ def grade(value: float, warn: float, bad: float) -> int:
 
 
 def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str) -> Assessment:
-    checks: list[tuple[str, str, int]] = []
+    checks: list[tuple[str, str, str, int]] = []
+    base = baseline or {}
     if view == "side":
-        base = (baseline or {}).get("side_angle", p["side_angle_default"])
-        delta = m.side_angle - base
-        checks.append(("Forward head", "Head fwd", f"{delta:+.0f}{DEG}", grade(delta, p["side_angle_warn"], p["side_angle_bad"])))
+        delta = m.side_angle - base.get("side_angle", p["side_angle_default"])
+        checks.append(("Chin back - ears over shoulders", "Head fwd", f"{delta:+.0f}{DEG}", grade(delta, p["side_angle_warn"], p["side_angle_bad"])))
     else:
-        if baseline and baseline.get("neck_ratio") and m.neck_ratio is not None:
-            drop = 1 - m.neck_ratio / baseline["neck_ratio"]
-            checks.append(("Head forward / down", "Neck", f"{-drop * 100:+.0f}%", grade(drop, p["neck_drop_warn"], p["neck_drop_bad"])))
-        if baseline and baseline.get("shoulder_width") and m.shoulder_width is not None:
-            lean = m.shoulder_width / baseline["shoulder_width"] - 1
-            checks.append(("Leaning in / too close", "Lean-in", f"{lean * 100:+.0f}%", grade(lean, p["lean_in_warn"], p["lean_in_bad"])))
+        if base.get("neck_ratio") and m.neck_ratio is not None:
+            drop = 1 - m.neck_ratio / base["neck_ratio"]
+            checks.append(("Chin back, lift your head", "Neck", f"{-drop * 100:+.0f}%", grade(drop, p["neck_drop_warn"], p["neck_drop_bad"])))
+        if base.get("shoulder_width") and m.shoulder_width is not None:
+            lean = m.shoulder_width / base["shoulder_width"] - 1
+            checks.append(("Sit back - too close to screen", "Lean-in", f"{lean * 100:+.0f}%", grade(lean, p["lean_in_warn"], p["lean_in_bad"])))
         if m.shoulder_tilt is not None:
-            tilt = abs(m.shoulder_tilt - (baseline or {}).get("shoulder_tilt", 0.0))
-            checks.append(("Uneven shoulders", "Shoulders", f"{tilt:.0f}{DEG}", grade(tilt, p["shoulder_tilt_warn"], p["shoulder_tilt_bad"])))
+            delta = m.shoulder_tilt - base.get("shoulder_tilt", 0.0)
+            tip = f"Level shoulders - {side_word(delta)} is low"
+            checks.append((tip, "Shoulders", f"{abs(delta):.0f}{DEG}", grade(abs(delta), p["shoulder_tilt_warn"], p["shoulder_tilt_bad"])))
         if m.head_roll is not None:
-            roll = abs(m.head_roll - (baseline or {}).get("head_roll", 0.0))
-            checks.append(("Head tilted", "Head tilt", f"{roll:.0f}{DEG}", grade(roll, p["head_roll_warn"], p["head_roll_bad"])))
+            delta = m.head_roll - base.get("head_roll", 0.0)
+            tip = f"Straighten head - tilting {side_word(delta)}"
+            checks.append((tip, "Head tilt", f"{abs(delta):.0f}{DEG}", grade(abs(delta), p["head_roll_warn"], p["head_roll_bad"])))
 
     rows = [MetricRow(label, value, level) for _, label, value, level in checks]
     worst = max(checks, key=lambda c: c[3], default=None)
@@ -519,13 +627,68 @@ class StatusFilter:
         return self.level
 
 
+class History:
+    FIELDS = ("good_s", "warn_s", "bad_s", "slouch_alerts", "breaks", "eye_breaks", "best_streak_s")
+    LEVEL_KEYS = {GOOD: "good_s", WARN: "warn_s", BAD: "bad_s"}
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.days: dict[str, dict] = {}
+        self._last_save = time.monotonic()
+        if path.exists():
+            try:
+                self.days = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"[history] could not read {path}: {exc}", file=sys.stderr)
+
+    def today(self) -> dict:
+        day = self.days.setdefault(dt.date.today().isoformat(), {})
+        for key in self.FIELDS:
+            day.setdefault(key, 0)
+        return day
+
+    def add_time(self, level: int, seconds: float) -> None:
+        self.today()[self.LEVEL_KEYS[level]] += seconds
+
+    def bump(self, key: str) -> None:
+        self.today()[key] += 1
+
+    def record_max(self, key: str, value: float) -> None:
+        day = self.today()
+        day[key] = max(day[key], value)
+
+    @staticmethod
+    def good_percent(day: dict) -> Optional[float]:
+        total = day.get("good_s", 0) + day.get("warn_s", 0) + day.get("bad_s", 0)
+        return None if total < 60 else 100.0 * day.get("good_s", 0) / total
+
+    def last_days(self, n: int) -> list[tuple[dt.date, Optional[float]]]:
+        today = dt.date.today()
+        out = []
+        for offset in range(n - 1, -1, -1):
+            day = today - dt.timedelta(days=offset)
+            out.append((day, self.good_percent(self.days.get(day.isoformat(), {}))))
+        return out
+
+    def save(self, force: bool = False) -> None:
+        if not force and time.monotonic() - self._last_save < 60:
+            return
+        self._last_save = time.monotonic()
+        try:
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.days, indent=1, sort_keys=True))
+            tmp.replace(self.path)
+        except OSError as exc:
+            print(f"[history] save failed: {exc}", file=sys.stderr)
+
+
 class Session:
-    def __init__(self, alerts: dict):
+    def __init__(self, alerts: dict, history: History):
         self.cfg = alerts
+        self.history = history
         self.reset(time.monotonic())
 
     def reset(self, now: float) -> None:
-        self.durations = {GOOD: 0.0, WARN: 0.0, BAD: 0.0}
         self._last_update: Optional[float] = None
         self.sit_start: Optional[float] = None
         self.last_seen: Optional[float] = None
@@ -533,36 +696,63 @@ class Session:
         self._last_bad: Optional[float] = None
         self._last_slouch_alert: Optional[float] = None
         self._last_break_alert: Optional[float] = None
+        self.streak_start: Optional[float] = None
+        self._last_good: Optional[float] = None
+        self.eye_present_s = 0.0
+
+    def end_sitting(self) -> None:
+        if self.sit_start is not None and self._last_update is not None and self._last_update - self.sit_start >= 60:
+            self.history.bump("breaks")
+        self.sit_start = None
+        self._last_break_alert = None
+        self.slouch_start = None
+        self.streak_start = None
+        self.eye_present_s = 0.0
+
+    def skip(self, gap_s: float, now: float) -> None:
+        if gap_s >= self.cfg["away_reset_s"]:
+            self.end_sitting()
+        self.slouch_start = None
+        self.streak_start = None
+        self._last_update = None
+        self.last_seen = now
 
     def update(self, now: float, level: Optional[int]) -> None:
-        dt = 0.0 if self._last_update is None else min(now - self._last_update, 1.0)
+        dt_s = 0.0 if self._last_update is None else min(now - self._last_update, 1.0)
         self._last_update = now
-        if self.slouch_start is not None and level != BAD and now - self._last_bad > self.cfg["slouch_grace_s"]:
+        grace = self.cfg["slouch_grace_s"]
+        if self.slouch_start is not None and level != BAD and now - self._last_bad > grace:
             self.slouch_start = None
             self._last_slouch_alert = None
+        if self.streak_start is not None and (level is None or (level != GOOD and now - self._last_good > grace)):
+            self.streak_start = None
         if level is None:
-            if self.last_seen is not None and now - self.last_seen > self.cfg["away_reset_s"]:
-                self.sit_start = None
-                self._last_break_alert = None
+            if self.last_seen is not None and now - self.last_seen > self.cfg["away_reset_s"] and self.sit_start is not None:
+                self.end_sitting()
             return
-        self.durations[level] += dt
+        self.history.add_time(level, dt_s)
+        self.eye_present_s += dt_s
         if self.sit_start is None:
             self.sit_start = now
         self.last_seen = now
+        if level == GOOD:
+            self._last_good = now
+            if self.streak_start is None:
+                self.streak_start = now
+            self.history.record_max("best_streak_s", now - self.streak_start)
         if level == BAD:
             self._last_bad = now
             if self.slouch_start is None:
                 self.slouch_start = now
+
+    def streak_seconds(self, now: float) -> float:
+        return 0.0 if self.streak_start is None else now - self.streak_start
 
     def slouch_seconds(self, now: float) -> float:
         return 0.0 if self.slouch_start is None else now - self.slouch_start
 
     def sitting_seconds(self, now: float) -> float:
         return 0.0 if self.sit_start is None else now - self.sit_start
-
-    def good_percent(self) -> Optional[float]:
-        total = sum(self.durations.values())
-        return None if total < 1 else 100.0 * self.durations[GOOD] / total
 
     def slouch_alerting(self, now: float) -> bool:
         return self.slouch_seconds(now) >= self.cfg["slouch_alert_s"]
@@ -607,7 +797,7 @@ def synth_chime(path: Path, notes: list[float], spacing: float = 0.22, volume: f
 
 
 class Alerter:
-    SOUNDS = {"slouch": [659.25, 523.25], "break": [523.25, 659.25, 783.99]}
+    SOUNDS = {"slouch": [659.25, 523.25], "break": [523.25, 659.25, 783.99], "eye": [783.99, 1046.5]}
 
     def __init__(self, alerts: dict):
         self.cfg = alerts
@@ -677,7 +867,8 @@ class HudState:
     rows: list[MetricRow]
     slouch_s: float
     slouch_alerting: bool
-    good_pct: Optional[float]
+    streak_s: float
+    today_pct: Optional[float]
     sit_s: float
     break_s: float
     muted: bool
@@ -689,6 +880,15 @@ class HudState:
     fps: float
     view: str
     pulse: bool
+    paused: Optional[str]
+    eye_left: Optional[float]
+    history: Optional[tuple[list[tuple[dt.date, Optional[float]]], dict]]
+
+
+def pct_color(pct: Optional[float]) -> tuple[int, int, int]:
+    if pct is None:
+        return FG
+    return COLOR[GOOD] if pct >= 80 else COLOR[WARN] if pct >= 60 else COLOR[BAD]
 
 
 class Hud:
@@ -757,7 +957,7 @@ class Hud:
             top = (mid[0], max(self.border, mid[1] - int(abs(pts[L_SHOULDER][0] - pts[R_SHOULDER][0]) * 0.9)))
             for y in range(top[1], mid[1], max(6, int(12 * self.s))):
                 cv2.line(canvas, (mid[0], y), (mid[0], min(mid[1], y + int(6 * self.s))), (220, 220, 220), 1, cv2.LINE_AA)
-        for i, p in pts.items():
+        for p in pts.values():
             cv2.circle(canvas, p, r, (255, 255, 255), -1, cv2.LINE_AA)
             cv2.circle(canvas, p, r, color, max(1, thick - 1), cv2.LINE_AA)
 
@@ -771,10 +971,47 @@ class Hud:
         self.text(canvas, text, (x, y_center + th // 2), scale, color, 2, max_w=self.video_w - 2 * pad)
 
     def stat(self, canvas, x, y, label, value, color, max_w):
-        self.text(canvas, label, (x, y), 0.5, DIM, 1)
+        self.text(canvas, label, (x, y), 0.5, DIM, 1, max_w=max_w)
         _, vh = self.text_size(value, 1.25, 2)
         self.text(canvas, value, (x, y + vh + int(10 * self.s)), 1.25, color, 2, max_w=max_w)
         return y + vh + int(36 * self.s)
+
+    def draw_history(self, canvas, days, today):
+        b, s = self.border, self.s
+        x0, y0, x1, y1 = b, b, b + self.video_w, self.h - b
+        self.shade(canvas, x0, y0, x1, y1, (10, 10, 12), 0.88)
+        pad = int(28 * s)
+        self.text(canvas, "GOOD POSTURE - LAST 7 DAYS", (x0 + pad, y0 + pad + int(10 * s)), 0.7, FG, 2, max_w=x1 - x0 - 2 * pad)
+        chart_top = y0 + int(80 * s)
+        chart_bottom = y1 - int(120 * s)
+        chart_h = chart_bottom - chart_top
+        slot = (x1 - x0 - 2 * pad) / len(days)
+        bar_w = int(slot * 0.6)
+        cv2.line(canvas, (x0 + pad, chart_bottom), (x1 - pad, chart_bottom), (70, 70, 76), 1)
+        for frac in (0.6, 0.8):
+            y = int(chart_bottom - chart_h * frac)
+            cv2.line(canvas, (x0 + pad, y), (x1 - pad, y), (45, 45, 50), 1)
+        for i, (day, pct) in enumerate(days):
+            cx = int(x0 + pad + slot * i + slot / 2)
+            is_today = i == len(days) - 1
+            if pct is not None:
+                top = int(chart_bottom - chart_h * pct / 100)
+                cv2.rectangle(canvas, (cx - bar_w // 2, top), (cx + bar_w // 2, chart_bottom), pct_color(pct), -1)
+                label = f"{pct:.0f}%"
+                tw, _ = self.text_size(label, 0.5, 1)
+                self.text(canvas, label, (cx - tw // 2, top - int(8 * s)), 0.5, FG, 1)
+            else:
+                tw, _ = self.text_size("-", 0.5, 1)
+                self.text(canvas, "-", (cx - tw // 2, chart_bottom - int(8 * s)), 0.5, DIM, 1)
+            name = "Today" if is_today else day.strftime("%a")
+            tw, _ = self.text_size(name, 0.5, 1)
+            self.text(canvas, name, (cx - tw // 2, chart_bottom + int(24 * s)), 0.5, FG if is_today else DIM, 1)
+        summary = (
+            f"Today: {int(today.get('slouch_alerts', 0))} slouch alerts  |  {int(today.get('breaks', 0))} breaks  |  "
+            f"{int(today.get('eye_breaks', 0))} eye breaks  |  best streak {fmt_duration(today.get('best_streak_s', 0))}"
+        )
+        self.text(canvas, summary, (x0 + pad, y1 - int(60 * s)), 0.5, FG, 1, max_w=x1 - x0 - 2 * pad)
+        self.text(canvas, "Press H to close", (x0 + pad, y1 - int(28 * s)), 0.45, DIM, 1)
 
     def draw_panel(self, canvas, st: HudState):
         b, s = self.border, self.s
@@ -787,30 +1024,32 @@ class Hud:
         status_color = COLOR[st.level]
 
         label = "CALIBRATING" if st.calibrating_left is not None else LABEL[st.level]
-        if not st.camera_ok:
-            label, status_color = "NO CAMERA", COLOR[None]
+        reason = st.reason if st.level is not None else "Sit in front of the camera"
+        if st.paused:
+            label, status_color = "PAUSED", COLOR[None]
+            reason = "Screen locked" if st.paused == "locked" else "Press P to resume"
+        elif not st.camera_ok:
+            label, status_color, reason = "NO CAMERA", COLOR[None], "Reconnecting..."
+        elif st.calibrating_left is not None:
+            reason = "Sit upright and hold still"
+        elif not st.calibrated:
+            reason = "Press C to calibrate"
         _, th = self.text_size(label, 1.6, 3)
         y = b + pad + th
         self.text(canvas, label, (x, y), 1.6, status_color, 3, max_w=max_w)
         y += int(28 * s)
-        reason = st.reason if st.level is not None else "Sit in front of the camera"
-        if st.calibrating_left is not None:
-            reason = "Sit upright and hold still"
-        elif not st.calibrated:
-            reason = "Press C to calibrate"
-        self.text(canvas, reason, (x, y), 0.55, FG if st.level != GOOD else DIM, 1, max_w=max_w)
+        self.text(canvas, reason, (x, y), 0.55, FG if st.level in (WARN, BAD) else DIM, 1, max_w=max_w)
         y += int(16 * s)
         cv2.line(canvas, (x, y), (x1 - pad, y), (60, 60, 66), 1)
         y += int(28 * s)
 
-        slouch_color = COLOR[BAD] if st.slouch_s > 0 else FG
-        y = self.stat(canvas, x, y, "SLOUCHING FOR", fmt_duration(st.slouch_s), slouch_color, max_w)
-        if st.good_pct is None:
-            pct_text, pct_color = "--", FG
+        if st.slouch_s > 0:
+            y = self.stat(canvas, x, y, "SLOUCHING FOR", fmt_duration(st.slouch_s), COLOR[BAD], max_w)
         else:
-            pct_text = f"{st.good_pct:.0f}%"
-            pct_color = COLOR[GOOD] if st.good_pct >= 80 else COLOR[WARN] if st.good_pct >= 60 else COLOR[BAD]
-        y = self.stat(canvas, x, y, "GOOD POSTURE (SESSION)", pct_text, pct_color, max_w)
+            streak_color = COLOR[GOOD] if st.streak_s >= 60 else FG
+            y = self.stat(canvas, x, y, "GOOD STREAK", fmt_duration(st.streak_s), streak_color, max_w)
+        pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
+        y = self.stat(canvas, x, y, "GOOD POSTURE TODAY", pct_text, pct_color(st.today_pct), max_w)
 
         ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
         sit_color = FG if ratio < 0.85 else COLOR[WARN] if ratio < 1 else COLOR[BAD]
@@ -838,20 +1077,25 @@ class Hud:
         sound = "MUTED" if st.muted else "SOUND ON"
         cam = f"CAM {st.camera_index}" if st.camera_index is not None else "CAM -"
         self.text(canvas, f"{sound}  {cam}  {st.view.upper()}  {st.fps:.0f}fps", (x, footer_y - int(22 * s)), 0.42, COLOR[BAD] if st.muted else DIM, 1, max_w=max_w)
-        self.text(canvas, "C cal  M mute  R reset  F full  N cam  Q quit", (x, footer_y), 0.42, DIM, 1, max_w=max_w)
+        self.text(canvas, "C cal  M mute  P pause  H history  F full  Q quit", (x, footer_y), 0.42, DIM, 1, max_w=max_w)
 
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.zeros((self.h, self.w, 3), dtype=np.uint8)
         b = self.border
-        if frame is not None and st.camera_ok:
+        live = frame is not None and st.camera_ok and not st.paused
+        if live:
             to_canvas = self.place_video(canvas, frame)
             if landmarks is not None:
                 self.draw_skeleton(canvas, landmarks, to_canvas, COLOR[st.level], min_vis)
         else:
             canvas[b : self.h - b, b : b + self.video_w] = (12, 12, 12)
-            self.video_banner(canvas, "Camera not available - reconnecting...", self.h // 2, FG)
+            if st.paused:
+                text = "Paused - screen locked" if st.paused == "locked" else "Paused - press P to resume"
+            else:
+                text = "Camera not available - reconnecting..."
+            self.video_banner(canvas, text, self.h // 2, FG)
 
-        if st.camera_ok:
+        if live:
             if st.calibrating_left is not None:
                 self.video_banner(canvas, f"Hold still...  {math.ceil(st.calibrating_left)}", self.h // 2, ACCENT, 1.4)
             elif not st.calibrated:
@@ -859,18 +1103,24 @@ class Hud:
             elif st.level is None:
                 self.video_banner(canvas, "No person detected", self.h // 2, FG)
 
-        if st.break_s > 0 and st.sit_s >= st.break_s:
-            flash = int(now * 1.5) % 2 == 0
-            self.video_banner(canvas, "STAND UP & STRETCH", self.h - b - int(48 * self.s), (255, 255, 255) if flash else ACCENT, 1.2, 0.75)
+        if not st.paused:
+            if st.eye_left is not None:
+                self.video_banner(canvas, f"EYE BREAK: look 6 m / 20 ft away   {math.ceil(st.eye_left)}s", b + int(90 * self.s), (255, 230, 120), 0.85, 0.75)
+            if st.break_s > 0 and st.sit_s >= st.break_s:
+                flash = int(now * 1.5) % 2 == 0
+                self.video_banner(canvas, "STAND UP & STRETCH", self.h - b - int(48 * self.s), (255, 255, 255) if flash else ACCENT, 1.2, 0.75)
+
+        if st.history is not None:
+            self.draw_history(canvas, *st.history)
 
         if st.toast:
             self.video_banner(canvas, st.toast, self.h - b - int(120 * self.s), FG, 0.7)
 
         self.draw_panel(canvas, st)
 
-        color = COLOR[st.level] if st.camera_ok else COLOR[None]
+        color = COLOR[st.level] if st.camera_ok and not st.paused else COLOR[None]
         thick = b
-        if st.pulse and st.slouch_alerting:
+        if st.pulse and st.slouch_alerting and not st.paused:
             phase = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.2)
             color = tuple(int(c * (0.45 + 0.55 * phase)) for c in color)
             thick = int(b * (1.0 + 0.8 * phase))
@@ -879,7 +1129,7 @@ class Hud:
 
 
 class App:
-    def __init__(self, config: dict, config_path: Path, camera_index: int, max_scan: int):
+    def __init__(self, config: dict, config_path: Path, max_scan: int):
         self.config = config
         self.config_path = config_path
         self.max_scan = max_scan
@@ -889,19 +1139,25 @@ class App:
         self.pose = PoseDetector(proc["model"], proc["inference_width"])
         self.smoother = MetricSmoother(proc["smoothing"])
         self.status = StatusFilter(config["posture"]["status_hold_s"])
-        self.session = Session(config["alerts"])
+        self.history = History(HISTORY_PATH)
+        self.session = Session(config["alerts"], self.history)
         self.alerter = Alerter(config["alerts"])
         self.hud = Hud(disp["width"], disp["height"], cam["mirror"], disp["video_fit"])
+        self.lock_probe = ScreenLockProbe()
         self.fullscreen = bool(disp["fullscreen"])
         self.mini_display: Optional[Display] = None
         self.grabber: Optional[FrameGrabber] = None
-        self.camera_index = camera_index
-        self._last_reopen = 0.0
+        self.camera_index: Optional[int] = None
         self.calib_until: Optional[float] = None
         self.calib_samples: list[Metrics] = []
         self.toast: Optional[str] = None
         self.toast_until = 0.0
         self.fps = 0.0
+        self.paused: Optional[str] = None
+        self._pause_wall = 0.0
+        self.show_history = False
+        self.eye_until: Optional[float] = None
+        self._streak_milestone = 0.0
 
     @property
     def baseline(self) -> Optional[dict]:
@@ -917,14 +1173,17 @@ class App:
         except OSError as exc:
             print(f"[config] save failed: {exc}", file=sys.stderr)
 
-    def open_camera(self, index: int) -> bool:
+    def release_camera(self) -> None:
         if self.grabber is not None:
             self.grabber.stop()
             self.grabber = None
+
+    def open_camera(self, index: int) -> bool:
+        self.release_camera()
         cam = self.config["camera"]
+        self.camera_index = index
         try:
             self.grabber = FrameGrabber(index, cam["width"], cam["height"])
-            self.camera_index = index
             return True
         except RuntimeError as exc:
             print(f"[camera] {exc}", file=sys.stderr)
@@ -932,9 +1191,7 @@ class App:
 
     def next_camera(self) -> None:
         cam = self.config["camera"]
-        if self.grabber is not None:
-            self.grabber.stop()
-            self.grabber = None
+        self.release_camera()
         indices = [c.index for c in probe_cameras(self.max_scan, cam["width"], cam["height"])]
         if not indices:
             self.show_toast("No cameras found")
@@ -942,9 +1199,9 @@ class App:
         later = [i for i in indices if i > (self.camera_index if self.camera_index is not None else -1)]
         target = later[0] if later else indices[0]
         if self.open_camera(target):
-            cam["index"] = target
+            cam["index"], cam["auto_select"] = target, False
             self.persist()
-            self.show_toast(f"Camera {target}")
+            self.show_toast(f"Camera {target}: {camera_names().get(target, '')}".strip(": "))
 
     def window_origin(self) -> Optional[tuple[int, int]]:
         disp = self.config["display"]
@@ -956,11 +1213,13 @@ class App:
 
     def setup_window(self) -> None:
         disp = self.config["display"]
+        self.fullscreen = bool(disp["fullscreen"])
+        self.mini_display = None
         if disp["auto_place"] and (disp["x"] is None or disp["y"] is None):
             self.mini_display = find_mini_display(list_displays())
             if self.mini_display is not None:
                 d = self.mini_display
-                print(f"[display] mini display '{d.name}' {d.width}x{d.height} at ({d.x}, {d.y})")
+                print(f"[display] mini display '{d.name}' {d.width}x{d.height} at ({d.x}, {d.y})", flush=True)
                 if disp["auto_fullscreen"]:
                     self.fullscreen = True
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
@@ -970,6 +1229,11 @@ class App:
             cv2.moveWindow(WINDOW, *origin)
         if self.fullscreen:
             cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+    def close_window(self) -> None:
+        cv2.destroyAllWindows()
+        for _ in range(5):
+            cv2.waitKey(1)
 
     def toggle_fullscreen(self) -> None:
         self.fullscreen = not self.fullscreen
@@ -1002,6 +1266,26 @@ class App:
         self.alerter.chime("break")
         self.show_toast("Calibrated - baseline saved", 3.0)
 
+    def pause(self, reason: str) -> None:
+        if self.paused:
+            return
+        self.paused = reason
+        self._pause_wall = time.time()
+        self.release_camera()
+        self.calib_until = None
+        self.eye_until = None
+        self.smoother.state = None
+        self.status.update(None, time.monotonic())
+        self.history.save(force=True)
+
+    def resume(self) -> None:
+        if not self.paused:
+            return
+        self.paused = None
+        self.session.skip(time.time() - self._pause_wall, time.monotonic())
+        if self.camera_index is not None:
+            self.open_camera(self.camera_index)
+
     def handle_key(self, key: int) -> bool:
         if key in (-1, 255):
             return True
@@ -1009,7 +1293,17 @@ class App:
         now = time.monotonic()
         if ch == "q" or key == 27:
             return False
-        if ch == "c":
+        if ch == "p":
+            if self.paused:
+                self.resume()
+                self.show_toast("Resumed")
+            else:
+                self.pause("manual")
+        elif ch == "h":
+            self.show_history = not self.show_history
+        elif self.paused:
+            return True
+        elif ch == "c":
             self.start_calibration()
         elif ch == "m":
             muted = self.alerter.toggle_mute()
@@ -1017,7 +1311,7 @@ class App:
             self.show_toast("Sound muted" if muted else "Sound on")
         elif ch == "r":
             self.session.reset(now)
-            self.show_toast("Session stats reset")
+            self.show_toast("Session timers reset")
         elif ch == "f":
             self.toggle_fullscreen()
         elif ch == "n":
@@ -1030,9 +1324,41 @@ class App:
         except cv2.error:
             return True
 
-    def run(self) -> None:
-        if self.camera_index is not None:
-            self.open_camera(self.camera_index)
+    def camera_gone(self) -> bool:
+        cam = self.config["camera"]
+        return bool(cam["require_external"]) and resolve_camera(cam, self.max_scan) is None
+
+    def run_alerts(self, now: float, reason: str) -> None:
+        alerts = self.config["alerts"]
+        if self.session.take_slouch_alert(now):
+            self.history.bump("slouch_alerts")
+            self.alerter.chime("slouch")
+            if alerts["notify_on_slouch"]:
+                self.alerter.notify(APP_NAME, f"Slouching: {reason}")
+        if self.session.take_break_alert(now):
+            self.alerter.chime("break")
+            if alerts["notify_on_break"]:
+                minutes = int(self.session.sitting_seconds(now) // 60)
+                self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and stretch")
+        eye_min = float(alerts["eye_break_min"])
+        if eye_min > 0 and self.eye_until is None and self.session.eye_present_s >= eye_min * 60:
+            self.session.eye_present_s = 0.0
+            self.eye_until = now + float(alerts["eye_break_s"])
+            self.history.bump("eye_breaks")
+            self.alerter.chime("eye")
+        if self.eye_until is not None and now >= self.eye_until:
+            self.eye_until = None
+        streak = self.session.streak_seconds(now)
+        step = float(alerts["streak_toast_min"]) * 60
+        if step > 0:
+            if streak < step:
+                self._streak_milestone = step
+            elif streak >= self._streak_milestone:
+                self.show_toast(f"Great posture - {int(self._streak_milestone // 60)} min streak!", 4.0)
+                self._streak_milestone += step
+
+    def run(self, index: int) -> str:
+        self.open_camera(index)
         self.setup_window()
         alerts = self.config["alerts"]
         target_dt = 1.0 / max(1, int(self.config["processing"]["fps"]))
@@ -1042,14 +1368,34 @@ class App:
         assessment = Assessment(GOOD, "", [])
         level: Optional[int] = None
         fps_t, fps_n = time.monotonic(), 0
+        last_frame_seen = time.monotonic()
+        last_reopen = 0.0
+        last_gone_check = 0.0
+        last_lock_check = 0.0
+        last_wall = time.time()
+        result = "quit"
         while True:
             loop_start = time.monotonic()
+            wall = time.time()
+            if wall - last_wall > 30 and not self.paused:
+                self.session.skip(wall - last_wall, loop_start)
+            last_wall = wall
+
+            if alerts["auto_pause_on_lock"] and loop_start - last_lock_check > 2.0:
+                last_lock_check = loop_start
+                locked = self.lock_probe.locked()
+                if locked and not self.paused:
+                    self.pause("locked")
+                elif not locked and self.paused == "locked":
+                    self.resume()
+
             camera_ok = False
-            if self.grabber is not None:
+            if not self.paused and self.grabber is not None:
                 fid, latest, frame_time = self.grabber.latest()
                 camera_ok = latest is not None and loop_start - frame_time < 3.0
                 if camera_ok and fid != last_fid:
                     last_fid = fid
+                    last_frame_seen = loop_start
                     frame = latest
                     detection = self.pose.detect(frame)
                     raw_metrics = None
@@ -1066,13 +1412,21 @@ class App:
                         assessment = assess(metrics, self.baseline, self.config["posture"], self.view)
                         level = self.status.update(assessment.level, loop_start)
                     fps_n += 1
-            if not camera_ok:
+            if self.paused:
+                level, landmarks = None, None
+                last_frame_seen = loop_start
+            elif not camera_ok:
                 level = self.status.update(None, loop_start)
                 landmarks = None
-                if loop_start - self._last_reopen > 3.0 and self.camera_index is not None:
-                    self._last_reopen = loop_start
-                    if self.grabber is None or loop_start - self.grabber.latest()[2] > 5.0:
-                        self.open_camera(self.camera_index)
+                stalled = loop_start - last_frame_seen
+                if stalled > 6.0 and loop_start - last_gone_check > 5.0:
+                    last_gone_check = loop_start
+                    if self.camera_gone():
+                        result = "lost"
+                        break
+                if stalled > 3.0 and loop_start - last_reopen > 3.0 and self.camera_index is not None:
+                    last_reopen = loop_start
+                    self.open_camera(self.camera_index)
 
             now = time.monotonic()
             if self.calib_until is not None and now >= self.calib_until:
@@ -1081,16 +1435,10 @@ class App:
                 self.fps = fps_n / (now - fps_t)
                 fps_t, fps_n = now, 0
 
-            self.session.update(now, level)
-            if self.session.take_slouch_alert(now):
-                self.alerter.chime("slouch")
-                if alerts["notify_on_slouch"]:
-                    self.alerter.notify(APP_NAME, f"Slouching: {assessment.reason}")
-            if self.session.take_break_alert(now):
-                self.alerter.chime("break")
-                if alerts["notify_on_break"]:
-                    minutes = int(self.session.sitting_seconds(now) // 60)
-                    self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and stretch")
+            if not self.paused:
+                self.session.update(now, level)
+                self.run_alerts(now, assessment.reason)
+            self.history.save()
 
             if self.toast and now > self.toast_until:
                 self.toast = None
@@ -1100,7 +1448,8 @@ class App:
                 rows=assessment.rows if level is not None else [],
                 slouch_s=self.session.slouch_seconds(now),
                 slouch_alerting=self.session.slouch_alerting(now),
-                good_pct=self.session.good_percent(),
+                streak_s=self.session.streak_seconds(now),
+                today_pct=History.good_percent(self.history.today()),
                 sit_s=self.session.sitting_seconds(now),
                 break_s=alerts["break_after_min"] * 60,
                 muted=self.alerter.muted,
@@ -1112,19 +1461,27 @@ class App:
                 fps=self.fps,
                 view=self.view,
                 pulse=bool(alerts["border_pulse"]),
+                paused=self.paused,
+                eye_left=None if self.eye_until is None else max(0.0, self.eye_until - now),
+                history=(self.history.last_days(7), self.history.today()) if self.show_history else None,
             )
-            cv2.imshow(WINDOW, self.hud.render(frame, landmarks, state, self.min_vis, now))
+            cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, state, self.min_vis, now))
 
-            wait_ms = max(1, int((target_dt - (time.monotonic() - loop_start)) * 1000))
+            frame_budget = 0.5 if self.paused else target_dt
+            wait_ms = max(1, int((frame_budget - (time.monotonic() - loop_start)) * 1000))
             if not self.handle_key(cv2.waitKey(wait_ms)) or self.window_closed():
+                result = "quit"
                 break
-        self.close()
+        self.release_camera()
+        self.history.save(force=True)
+        self.close_window()
+        return result
 
-    def close(self) -> None:
-        if self.grabber is not None:
-            self.grabber.stop()
+    def shutdown(self) -> None:
+        self.release_camera()
+        self.history.save(force=True)
         self.pose.close()
-        cv2.destroyAllWindows()
+        self.close_window()
 
 
 def parse_size(text: str) -> tuple[int, int]:
@@ -1137,7 +1494,9 @@ def parse_size(text: str) -> tuple[int, int]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Local real-time sitting posture monitor (MediaPipe Pose + OpenCV).")
-    p.add_argument("--camera", type=int, help="camera index to use (saved to config)")
+    p.add_argument("--camera", type=int, help="camera index to use; disables auto-select (saved)")
+    p.add_argument("--auto-camera", action="store_true", help="go back to auto-selecting the camera (saved)")
+    p.add_argument("--any-camera", action="store_true", help="also allow the built-in camera instead of waiting for an external one (saved)")
     p.add_argument("--list-cameras", action="store_true", help="list working camera indices and exit")
     p.add_argument("--list-displays", action="store_true", help="list connected displays and their positions, then exit")
     p.add_argument("--no-auto-place", action="store_true", help="do not auto-move to a secondary (mini) display")
@@ -1181,12 +1540,17 @@ def main() -> None:
             print(f"No working cameras found. {CAMERA_HINT}")
         for c in cameras:
             note = "  (black frame - is the GoPro Webcam app streaming?)" if c.black else ""
-            print(f"  index {c.index}: {names.get(c.index, '?')} {c.width}x{c.height}{note}")
+            builtin = "  [built-in]" if is_builtin_camera(names.get(c.index, ""), cam["ignore_words"]) else ""
+            print(f"  index {c.index}: {names.get(c.index, '?')} {c.width}x{c.height}{builtin}{note}")
         return
 
     persist = False
     if args.camera is not None:
-        cam["index"], persist = args.camera, True
+        cam["index"], cam["auto_select"], persist = args.camera, False, True
+    if args.auto_camera:
+        cam["auto_select"], persist = True, True
+    if args.any_camera:
+        cam["require_external"], persist = False, True
     if args.view:
         config["posture"]["view"], persist = args.view, True
     if args.window_pos:
@@ -1212,27 +1576,24 @@ def main() -> None:
     if args.break_minutes is not None:
         config["alerts"]["break_after_min"] = args.break_minutes
 
-    index = cam["index"]
-    if index is None:
-        print("[camera] scanning...")
-        cameras = probe_cameras(max_scan, cam["width"], cam["height"])
-        deadline = time.monotonic() + 30
-        while not cameras and time.monotonic() < deadline:
-            print("[camera] none yet - waiting (click Allow if macOS asks for camera access)...")
-            time.sleep(3)
-            cameras = probe_cameras(max_scan, cam["width"], cam["height"])
-        names = camera_names()
-        for c in cameras:
-            print(f"  index {c.index}: {names.get(c.index, '?')} {c.width}x{c.height}{'  (black)' if c.black else ''}")
-        index = pick_camera(cameras, names)
-        if index is None:
-            raise SystemExit(f"No camera found. {CAMERA_HINT}")
-        print(f"[camera] using index {index} (override with --camera N, or press N in the app)")
-
     if persist or not config_path.exists():
         save_config(config_path, config)
 
-    App(config, config_path, index, max_scan).run()
+    instance = acquire_single_instance()
+    if instance is None:
+        raise SystemExit("Plumbline is already running.")
+
+    app = App(config, config_path, max_scan)
+    try:
+        while True:
+            index = wait_for_camera(cam, max_scan)
+            if app.run(index) == "quit":
+                break
+            print("[camera] camera disconnected", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.shutdown()
 
 
 if __name__ == "__main__":

@@ -19,7 +19,10 @@ Everything runs on your machine. The only network call is a one-time download of
 
 ## Features
 
-- Camera auto-detection (probes indices `0..5`, prefers the highest live one) or `--camera N`; press `N` in-app to cycle cameras. The choice is saved.
+- **Waits for an external camera.** Plumbline stays idle, with no window and no camera use, until an external camera such as the GoPro is plugged in.
+  - The built-in FaceTime camera, Desk View and iPhone Continuity Camera are ignored.
+  - When the GoPro is unplugged, the window closes and Plumbline waits again.
+  - `--any-camera` allows the built-in camera too; `--camera N` pins one camera; `--auto-camera` goes back to auto-select.
 - Posture metrics, smoothed and compared against your own calibrated baseline:
   - **Neck / forward-head**: vertical ear-to-shoulder distance divided by shoulder width. When your head drops or juts forward, this ratio shrinks.
   - **Lean-in / screen proximity**: shoulder width relative to the baseline. Larger means closer to the screen.
@@ -32,6 +35,17 @@ Everything runs on your machine. The only network call is a one-time download of
   - The chime plays only after 10 s of continuous slouching; flickers back to good under 2 s don't reset the timer.
   - The chime repeats at most every 60 s.
 - Stand-up reminder after 45 min of continuous sitting: flashing banner, chime and desktop notification. The sitting timer resets after you leave the frame for 90 s.
+- **Coaching tips** name the fix, not only the problem: "Chin back, lift your head", "Sit back - too close to screen", "Level shoulders - left is low", "Straighten head - tilting right".
+- **Good streak**: the panel shows how long you've held good posture, with a toast every 20 min of streak.
+- **20-20-20 eye break**: every 20 min of screen time, a soft chime and a 20 s banner remind you to look about 6 m / 20 ft away.
+- **Daily history** in `history.json`, kept locally:
+  - Good / check / slouch time, slouch alerts, breaks, eye breaks and best streak per day.
+  - The panel shows today's good-posture %; press `H` for a 7-day bar chart.
+- **Pause**:
+  - `P` pauses manually.
+  - Plumbline pauses automatically while the Mac is locked. The camera is released while paused.
+  - A pause or sleep longer than 90 s counts as a break and resets the sitting timer.
+- Only one copy runs at a time.
 - Calibration and settings persist in `config.json`.
 - Low CPU:
   - Lite pose model at 640 px inference width, capped at 15 fps.
@@ -43,9 +57,11 @@ Everything runs on your machine. The only network call is a one-time download of
 |-----|--------|
 | `C` | Calibrate: sit upright, press C, hold still 3 s. The baseline is saved to `config.json` |
 | `M` | Mute / unmute chimes (saved) |
-| `R` | Reset session stats (good %, sitting timer, slouch timer) |
+| `P` | Pause / resume. The camera is released while paused |
+| `H` | Show / hide the 7-day history chart |
+| `R` | Reset session timers (sitting, slouch, streak). History is kept |
 | `F` | Toggle fullscreen on the display the window is on (saved) |
-| `N` | Switch to the next camera (saved) |
+| `N` | Switch to the next camera; pins it and turns auto-select off (saved) |
 | `Q` / `Esc` | Quit |
 
 ## 1. Setup and run
@@ -129,6 +145,20 @@ On launch, Plumbline looks for a secondary display.
 - Turn this off with `--no-auto-place`, or set `"auto_place": false` in `config.json`.
 - Passing `--window-pos X Y` overrides auto-placement.
 
+### Mac app + start at login (recommended)
+
+```bash
+./scripts/install_mac_app.sh
+./scripts/install_mac_app.sh --no-login
+./scripts/install_mac_app.sh --uninstall
+```
+
+The installer builds `~/Applications/Plumbline.app`, which you can open from Spotlight or Launchpad. It also adds a login agent, so Plumbline starts at login and waits quietly until the GoPro is plugged in.
+- On the first start, macOS asks whether **Plumbline** may use the camera. Click **Allow**.
+- While the window is open, the Dock shows a Python icon. That's the Python runtime that draws the window.
+- Output goes to `~/Library/Logs/Plumbline.log`.
+- Re-run the installer after moving the project folder.
+
 ### Double-click launcher (macOS)
 
 `Plumbline.command` opens Terminal and starts the app. If `.venv` is missing, it creates it and installs the requirements first. Drag the file to the Dock, or add it under **System Settings → General → Login Items** to start Plumbline at login. On the first launch, macOS asks Terminal for camera access; click **Allow**.
@@ -166,7 +196,11 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `camera.index` | auto | Camera index |
+| `camera.index` | auto | Pinned camera index (used when `auto_select` is false) |
+| `camera.auto_select` | true | Pick the camera by name: GoPro/HERO first, then any external camera |
+| `camera.require_external` | true | Wait for an external camera; never fall back to the built-in one |
+| `camera.ignore_words` | facetime, built-in, desk view, iphone | Camera names treated as built-in |
+| `camera.poll_s` | 5 | How often to check for the camera while waiting |
 | `camera.width/height` | 1280×720 | Requested capture size |
 | `camera.mirror` | true | Mirror the preview (metrics are unaffected) |
 | `display.width/height` | 1024×600 | HUD canvas size |
@@ -195,7 +229,11 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `alerts.notify_on_break` | true | Desktop notification for the stand-up reminder |
 | `alerts.break_after_min` | 45 | Sitting minutes before the reminder |
 | `alerts.break_repeat_min` | 5 | Repeat interval for the reminder |
-| `alerts.away_reset_s` | 90 | Time out of frame that counts as a break |
+| `alerts.away_reset_s` | 90 | Time out of frame, paused or asleep that counts as a break |
+| `alerts.auto_pause_on_lock` | true | Pause while the Mac is locked |
+| `alerts.eye_break_min` | 20 | Minutes of screen time between eye breaks (0 = off) |
+| `alerts.eye_break_s` | 20 | Eye break banner length |
+| `alerts.streak_toast_min` | 20 | Celebrate each N minutes of good-posture streak (0 = off) |
 | `calibration.seconds` | 3 | Calibration sampling time |
 | `calibration.baselines` | {} | Saved baselines per view |
 

@@ -4,3 +4,6 @@ models/
 sounds/
 config.json
 *.part
+history.json
+.plumbline.lock
+*.tmp
