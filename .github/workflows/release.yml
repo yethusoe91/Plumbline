@@ -29,7 +29,7 @@ jobs:
           code=$?
           set -e
           cat "$RUNNER_TEMP/run.log"
-          if [ "$code" != 124 ] || grep -q Traceback "$RUNNER_TEMP/run.log" || [ ! -s "$PLUMBLINE_HOME/.state.json" ]; then
+          if [ "$code" != 124 ] || grep -q Traceback "$RUNNER_TEMP/run.log" || ! grep -q "waiting for" "$RUNNER_TEMP/run.log"; then
             echo "::error title=smoke exit $code::$(tail -c 2500 "$RUNNER_TEMP/run.log" | tr '\n' '|')"
             exit 1
           fi
@@ -60,7 +60,7 @@ jobs:
           sleep 40
           kill -TERM $! || true
           cat "$RUNNER_TEMP/run.log"
-          if grep -q Traceback "$RUNNER_TEMP/run.log" || [ ! -s "$PLUMBLINE_HOME/.state.json" ]; then
+          if grep -q Traceback "$RUNNER_TEMP/run.log" || ! grep -q "waiting for" "$RUNNER_TEMP/run.log"; then
             echo "::error title=smoke::$(tail -c 2500 "$RUNNER_TEMP/run.log" | tr '\n' '|')"
             exit 1
           fi
