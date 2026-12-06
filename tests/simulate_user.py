@@ -173,7 +173,7 @@ def tick(seconds: float) -> None:
 
 
 class FakeGrabber:
-    def __init__(self, index: int, width, height):
+    def __init__(self, index: int, width, height, fps=None):
         self.index = index
         self.fid = 0
         SIM.grabbers.append(index)
@@ -183,6 +183,9 @@ class FakeGrabber:
             return self.fid, None, 0.0
         self.fid += 1
         return self.fid, FRAME, CLOCK.mono
+
+    def wait(self, timeout: float) -> None:
+        pass
 
     def stop(self) -> None:
         pass
@@ -267,6 +270,7 @@ def wait_key(ms: int = 0) -> int:
 def patch() -> None:
     P.time = FakeTime
     P.HISTORY_PATH = WORK / "history.json"
+    P.CAMERA_PROBE_S = 15.0
     P.STATE_PATH = WORK / ".state.json"
     P.COMMAND_PATH = WORK / ".commands.jsonl"
     P.FrameGrabber = FakeGrabber
@@ -746,6 +750,13 @@ def main() -> None:
     fired = w.due(1500, 1500)
     w.update(P.Metrics(mid_x=0.56, ear_y=0.4, shoulder_y=0.7), 1510)
     SIM.check(fired and not w.due(1520, 1500), "still 25 min fires once, a real move resets it")
+    class _L:
+        def __init__(self, y): self.x, self.y, self.visibility = 0.5, y, 0.99
+    def _lm(y):
+        pts = [_L(0.5) for _ in range(33)]
+        pts[P.L_SHOULDER] = _L(y); pts[P.R_SHOULDER] = _L(y)
+        return pts
+    SIM.check(P.near_edge(_lm(0.93), "front") and P.near_edge(_lm(0.90), "front", True) and not P.near_edge(_lm(0.90), "front"), "edge tip has hysteresis, no blinking at the line")
     import tempfile, datetime as _dt
     h = P.History(Path(tempfile.mkdtemp()) / "h.json")
     for back in (1, 2, 3):

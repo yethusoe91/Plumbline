@@ -73,7 +73,7 @@ DEFAULT_CONFIG = {
         "max_scan": 6,
     },
     "display": {"width": 1024, "height": 600, "x": None, "y": None, "fullscreen": False, "video_fit": "fill", "camera_view": "figure", "auto_place": True, "auto_fullscreen": True},
-    "processing": {"fps": 15, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},
+    "processing": {"fps": 10, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},
     "posture": {
         "view": "front",
         "status_hold_s": 1.2,
@@ -232,6 +232,10 @@ def find_mini_display(displays: list[Display]) -> Optional[Display]:
     return min(secondary, key=lambda d: d.width * d.height) if secondary else None
 
 
+GOPRO_SEARCH_S = 30.0
+GOPRO_RETRY_S = 5.0
+
+
 def find_gopro_host() -> Optional[str]:
     try:
         out = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True, timeout=3).stdout
@@ -251,6 +255,7 @@ class GoProScreen:
         self._host: Optional[str] = None
         self._configured_host: Optional[str] = None
         self._on_since = 0.0
+        self._searched = -GOPRO_SEARCH_S
         self._stopping = False
         self._thread: Optional[threading.Thread] = None
         if cfg["enabled"]:
@@ -285,6 +290,9 @@ class GoProScreen:
 
     def _request(self, path: str) -> Optional[dict]:
         if self._host is None:
+            if time.monotonic() - self._searched < GOPRO_SEARCH_S:
+                return None
+            self._searched = time.monotonic()
             self._host = self.cfg["host"] or find_gopro_host()
             if self._host is None:
                 return None
@@ -319,6 +327,7 @@ class GoProScreen:
             if self._original is None:
                 state = self._request("/gopro/camera/state")
                 if state is None:
+                    self._idle(GOPRO_RETRY_S)
                     continue
                 self._original = int(state.get("settings", {}).get(str(GOPRO_FRONT_LCD_SETTING), self.cfg["on_mode"]))
             self._configure()
@@ -327,7 +336,11 @@ class GoProScreen:
                 self._applied = want
             else:
                 self._applied = None
-                time.sleep(2)
+                self._idle(GOPRO_RETRY_S)
+
+    def _idle(self, seconds: float) -> None:
+        with self._cond:
+            self._cond.wait_for(lambda: self._stopping, timeout=seconds)
 
     def restore(self) -> None:
         with self._cond:
@@ -399,14 +412,16 @@ def quiet_opencv_logs() -> None:
         pass
 
 
-def open_capture(index: int, width: Optional[int], height: Optional[int]) -> Optional[cv2.VideoCapture]:
+def open_capture(index: int, width: Optional[int], height: Optional[int], fps: Optional[int] = None) -> Optional[cv2.VideoCapture]:
     cap = cv2.VideoCapture(index, capture_backend())
     if not cap.isOpened():
         cap.release()
         return None
-    if width and height:
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    width, height = (width, height) if width and height else CAPTURE_SIZE
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    if fps:
+        cap.set(cv2.CAP_PROP_FPS, fps)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
 
@@ -519,9 +534,9 @@ def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[in
 
 
 class FrameGrabber:
-    def __init__(self, index: int, width: Optional[int], height: Optional[int]):
+    def __init__(self, index: int, width: Optional[int], height: Optional[int], fps: Optional[int] = None):
         self.index = index
-        self._size = (width, height)
+        self._size = (width, height, fps)
         self._lock = threading.Lock()
         self._frame: Optional[np.ndarray] = None
         self._frame_id = 0
@@ -536,8 +551,14 @@ class FrameGrabber:
             print(f"[camera] cannot open camera {self.index}", file=sys.stderr, flush=True)
             return
         announced = False
+        period = 1.0 / self._size[2] if self._size[2] else 0.0
+        next_at = time.monotonic()
         try:
             while self._running:
+                wait = next_at - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                next_at = max(next_at + period, time.monotonic() - period)
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     time.sleep(0.05)
@@ -558,6 +579,9 @@ class FrameGrabber:
 
     def stop(self) -> None:
         self._running = False
+
+    def wait(self, timeout: float) -> None:
+        self._thread.join(timeout)
 
 
 @contextmanager
@@ -665,6 +689,7 @@ KEY_POINTS = (NOSE, L_EAR, R_EAR, L_SHOULDER, R_SHOULDER)
 FRAME_MARGIN = 0.02
 EDGE_TIP = "Shoulders near the edge. Tilt the screen down a little."
 EDGE_Y = 0.92
+EDGE_RELEASE = 0.04
 LOST_GRACE_S = 2.0
 MIN_SHOULDER_TO_EAR = 1.4
 SHOULDER_JUMP = 0.12
@@ -712,10 +737,10 @@ def framing_problem(lm, view: str, min_vis: float) -> Optional[str]:
     return None
 
 
-def near_edge(lm, view: str) -> bool:
+def near_edge(lm, view: str, was: bool = False) -> bool:
     if lm is None or view == "side":
         return False
-    return (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 > EDGE_Y
+    return (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 > EDGE_Y - (EDGE_RELEASE if was else 0.0)
 
 
 def implausible(m, baseline: Optional[dict]) -> bool:
@@ -724,7 +749,9 @@ def implausible(m, baseline: Optional[dict]) -> bool:
     sy, ey, sw = baseline.get("shoulder_y"), baseline.get("ear_y"), baseline.get("shoulder_width")
     if sy is None or ey is None:
         return False
-    narrower = sw is None or m.shoulder_width is None or m.shoulder_width < sw * GUESS_WIDTH
+    if sw is None or m.shoulder_width is None:
+        return False
+    narrower = m.shoulder_width < sw * GUESS_WIDTH
     return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL and narrower
 
 
@@ -830,7 +857,6 @@ class Assessment:
     rows: list[MetricRow]
     issue: Optional[str] = None
     sub_tip: str = ""
-    neck_change: Optional[float] = None
 
 
 ISSUE_NAMES = {
@@ -871,7 +897,6 @@ def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str, sticky: Opt
 
     checks: list[tuple[str, str, str, int, str]] = []
     base = baseline or {}
-    neck_change = None
     if view == "side":
         delta = m.side_angle - base.get("side_angle", p["side_angle_default"])
         checks.append(("Chin back - ears over shoulders", "Head fwd", f"{delta:+.0f}{DEG}", rate(delta, p["side_angle_warn"], p["side_angle_bad"], "forward_head"), "forward_head"))
@@ -881,8 +906,7 @@ def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str, sticky: Opt
             checks.append(("Lift your phone to eye level", "Looking down", f"{down * 100:+.0f}", rate(down, p["look_down_warn"], p["look_down_bad"], "phone"), "phone"))
         if base.get("neck_ratio") and m.neck_ratio is not None:
             drop = 1 - m.neck_ratio / base["neck_ratio"]
-            neck_change = -drop * 100
-            checks.append(("Chin back, lift your head", "Neck", f"{neck_change:+.0f}%", rate(drop, p["neck_drop_warn"], p["neck_drop_bad"], "neck"), "neck"))
+            checks.append(("Chin back, lift your head", "Neck", f"{-drop * 100:+.0f}%", rate(drop, p["neck_drop_warn"], p["neck_drop_bad"], "neck"), "neck"))
         if base.get("shoulder_width") and m.shoulder_width is not None:
             lean = m.shoulder_width / base["shoulder_width"] - 1
             checks.append(("Sit back - too close to screen", "Lean-in", f"{lean * 100:+.0f}%", rate(lean, p["lean_in_warn"], p["lean_in_bad"], "lean"), "lean"))
@@ -898,8 +922,8 @@ def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str, sticky: Opt
     rows = [MetricRow(label, value, level) for _, label, value, level, _ in checks]
     worst = max(checks, key=lambda c: c[3], default=None)
     if worst is None or worst[3] == GOOD:
-        return Assessment(GOOD, "Nice and upright", rows, neck_change=neck_change)
-    return Assessment(worst[3], worst[0], rows, issue=worst[4], sub_tip=ISSUE_SUB_TIPS[worst[4]], neck_change=neck_change)
+        return Assessment(GOOD, "Nice and upright", rows)
+    return Assessment(worst[3], worst[0], rows, issue=worst[4], sub_tip=ISSUE_SUB_TIPS[worst[4]])
 
 
 class StillWatch:
@@ -1017,15 +1041,6 @@ class History:
         for offset in range(n - 1, -1, -1):
             day = today - dt.timedelta(days=offset)
             out.append((day, self.good_percent(self.day_record(day))))
-        return out
-
-    def last_slots(self, n: int = 48) -> list[tuple[float, float, float]]:
-        now = dt.datetime.now()
-        out = []
-        for back in range(n - 1, -1, -1):
-            moment = now - dt.timedelta(minutes=30 * back)
-            slot = self.day_record(moment.date()).get("slots", {}).get(str(slot_index(moment)), [0.0, 0.0, 0.0])
-            out.append((float(slot[0]), float(slot[1]), float(slot[2])))
         return out
 
     def today_ticks(self) -> list[tuple[float, float, float]]:
@@ -1433,7 +1448,11 @@ C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
 INPUT_SLICE_MS = 15
-CAMERA_PROBE_S = 15.0
+CAPTURE_SIZE = (1280, 720)
+CAPTURE_FPS = 12
+STATS_TTL_S = 2.0
+GRABBER_JOIN_S = 1.5
+CAMERA_PROBE_S = 60.0
 CAMERA_TIP_AFTER_S = 10.0
 FIGURE_CAPTION = {
     "neck": "Head lower than your ghost",
@@ -1485,7 +1504,6 @@ class HudState:
     tip: str
     sub_tip: str
     issue: Optional[str]
-    neck_change: Optional[float]
     slouch_s: float
     slouch_alerting: bool
     streak_s: float
@@ -1494,7 +1512,6 @@ class HudState:
     week: list
     today: dict
     top_issue: Optional[tuple]
-    slots: list
     sit_s: float
     break_s: float
     sound_note: str
@@ -2509,26 +2526,29 @@ class Hud:
         if desk < 60:
             self.text(canvas, "Your sitting time shows here, colored by posture", (ix0 + ix1) / 2, (y0 + y1) / 2, 13, C_DIM, 1, align="center")
             return
-        by0, by1 = y0 + 36, y0 + 46
-        self.box(canvas, ix0, by0, ix1, by1, 4, C_TRACK)
-        bx = ix0
+        by0, by1 = y0 + 58, y0 + 66
+        gap = 4
+        usable = ix1 - ix0 - gap * (sum(1 for part in parts if part > 0) - 1)
+        bx, label_x = ix0, ix0
         for level, part in zip((GOOD, WARN, BAD), parts):
-            w = (ix1 - ix0) * part / desk
-            if w >= 2:
-                self.box(canvas, bx, by0, bx + w, by1, 4, COLOR[level])
-            bx += w
-        lx = ix0
-        for level, part in zip((GOOD, WARN, BAD), parts):
-            cv2.circle(canvas, (self.X(lx + 4), self.Y(y0 + 63)), self.L(4), COLOR[level], -1, cv2.LINE_AA)
-            text = f"{LABEL[level]} {fmt_minutes(part)}" + (f" {DOT} {100 * part / desk:.0f}%" if ix1 - ix0 > 500 else "")
-            lx += 14 + self.text(canvas, text, lx + 14, y0 + 68, 12, C_SOFT, 2) / self.s + 16
+            if part <= 0:
+                continue
+            w = max(4.0, usable * part / desk)
+            self.box(canvas, bx, by0, bx + w, by1, 4, COLOR[level])
+            lx = max(bx, label_x)
+            pct = f"{100 * part / desk:.0f}%"
+            pw = self.text(canvas, pct, lx, y0 + 50, 16, COLOR[level], 3) / self.s
+            nw = self.text(canvas, LABEL[level], lx + pw + 6, y0 + 50, 11, C_DIM, 2) / self.s
+            mw = self.text(canvas, fmt_minutes(part), lx, y0 + 84, 11, C_SOFT, 2) / self.s
+            label_x = lx + max(pw + 6 + nw, mw) + 14
+            bx += w + gap
         ticks = st.ticks or []
         now = dt.datetime.now()
         last = (now.hour * 60 + now.minute) // TICK_MIN
         used = [i for i, t in enumerate(ticks[: last + 1]) if sum(t) >= 30]
         first = max(0, min(used[0] if used else last, last - RIBBON_MIN_TICKS + 1))
         span = last - first + 1
-        ry0, ry1 = y0 + 100, y1 - 66
+        ry0, ry1 = y0 + 104, y1 - 66
         tw = (ix1 - ix0) / span
         gap = 2 if tw >= 8 else 1 if tw >= 4 else 0
         gap_start = None
@@ -2677,7 +2697,7 @@ class Hud:
         elif live and (st.moved or st.unsure):
             ask = ("Recalibrate", C_EYE)
         card_y1 = 520 if ask else 580
-        if not st.demo and self.coach_alpha < 0.99:
+        if not st.demo and (self.coach_alpha < 0.99 or self.coach_last is None):
             if st.framing == "shoulders" and st.framing_s >= CAMERA_TIP_AFTER_S and mode == "live":
                 self.camera_tip_card(canvas, st, 660, 332, 1004, card_y1)
             elif ask or mode == "paused":
@@ -2744,7 +2764,7 @@ class Hud:
             ys[col] = y + h + 4
 
     INFO_STEPS = (
-        ("Camera", "15 frames a second, shrunk to 640 px.", "Kept in memory only, then dropped."),
+        ("Camera", "10 frames a second, shrunk to 640 px.", "Kept in memory only, then dropped."),
         ("Find you", "MediaPipe Pose runs on this Mac and", "finds 5 points: nose, ears, shoulders."),
         ("Compare", "Head height, distance, shoulder level,", "head tilt, looking down vs. calibration."),
         ("Decide", "A change must hold 1.2 s to show. The chime", "waits for your delay (half when on phone)."),
@@ -2803,7 +2823,6 @@ class Hud:
 
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.empty((self.h, self.w, 3), dtype=np.uint8)
-        canvas[:] = C_BG
         self.buttons = []
         dt_s = min(0.5, max(0.0, now - self.now)) if self.now else 0.0
         self.now = now
@@ -3149,6 +3168,8 @@ class App:
         self.smoother = MetricSmoother(proc["smoothing"])
         self.status = StatusFilter(config["posture"]["status_hold_s"])
         self._fade_checked = -1e9
+        self._stats: Optional[tuple] = None
+        self._stopped_grabber: Optional[FrameGrabber] = None
         self.still = StillWatch(float(config["alerts"]["away_reset_s"]))
         self.history = History(HISTORY_PATH)
         self.session = Session(config["alerts"], self.history)
@@ -3462,14 +3483,18 @@ class App:
     def release_camera(self) -> None:
         if self.grabber is not None:
             self.grabber.stop()
+            self._stopped_grabber = self.grabber
             self.grabber = None
 
     def open_camera(self, index: int) -> bool:
         self.release_camera()
+        if self._stopped_grabber is not None:
+            self._stopped_grabber.wait(GRABBER_JOIN_S)
+            self._stopped_grabber = None
         cam = self.config["camera"]
         self.camera_index = index
         self.camera_uid = CAMERA_UIDS.get(index)
-        self.grabber = FrameGrabber(index, cam["width"], cam["height"])
+        self.grabber = FrameGrabber(index, cam["width"], cam["height"], CAPTURE_FPS)
         return True
 
     def next_camera(self) -> None:
@@ -3777,8 +3802,7 @@ class App:
             if self.camera_uid and uids:
                 return self.camera_uid not in uids.values()
             return bool(current) and current not in names.values()
-        cam = self.config["camera"]
-        return not cam["auto_select"] and cam["index"] is None
+        return True
 
     def camera_menu_rows(self) -> list[tuple]:
         cam = self.config["camera"]
@@ -3849,7 +3873,7 @@ class App:
             if alerts["notify_on_break"]:
                 minutes = int(self.session.sitting_seconds(now) // 60)
                 self.alerter.notify(APP_NAME, f"You've been sitting {minutes} min - stand up and move for 2 min")
-        if self.still.due(now, float(alerts.get("still_min", 0)) * 60) and not self.unreliable():
+        if not self.unreliable() and self.still.due(now, float(alerts.get("still_min", 0)) * 60):
             self.alerter.chime("break")
             self.show_toast(f"Still for {int(float(alerts['still_min']))} min - shift or roll your shoulders", 6.0)
         eye_min = float(alerts["eye_break_min"])
@@ -3995,6 +4019,15 @@ class App:
         shown = self.shown_reason.get(self.level)
         return shown.reason if shown is not None else self.assessment.reason
 
+    def history_stats(self, now: float) -> dict:
+        if self._stats is None or now - self._stats[0] > STATS_TTL_S:
+            self._stats = (now, {
+                "week": self.history.last_days(7),
+                "top_issue": self.history.top_issue(1),
+                "ticks": self.history.today_ticks(),
+            })
+        return self._stats[1]
+
     def build_hud_state(self, now: float, camera_ok: bool) -> HudState:
         alerts = self.config["alerts"]
         today = self.history.today()
@@ -4009,17 +4042,13 @@ class App:
             tip=self.current_tip(),
             sub_tip=self.shown_reason.get(self.level, self.assessment).sub_tip,
             issue=self.shown_reason.get(self.level, self.assessment).issue,
-            neck_change=self.assessment.neck_change,
             slouch_s=self.session.slouch_seconds(now),
             slouch_alerting=self.session.slouch_alerting(now),
             streak_s=self.session.streak_seconds(now),
             today_pct=History.good_percent(today),
             yesterday_pct=History.good_percent(yesterday),
-            week=self.history.last_days(7),
             today=today,
-            top_issue=self.history.top_issue(1),
-            slots=self.history.last_slots(48),
-            ticks=self.history.today_ticks(),
+            **self.history_stats(now),
             sit_s=self.session.sitting_seconds(now),
             break_s=alerts["break_after_min"] * 60,
             sound_note=silence or "Sound on",
@@ -4131,7 +4160,7 @@ class App:
                     if raw_metrics is not None:
                         self.last_metrics_at = loop_start
                         self.framing = None
-                        self.edge = near_edge(landmarks, self.view)
+                        self.edge = near_edge(landmarks, self.view, self.edge)
                     elif loop_start - self.last_metrics_at >= LOST_GRACE_S:
                         self.framing = framing
                         self.edge = False
@@ -4215,7 +4244,9 @@ class App:
                 if acted and self.window_open:
                     redraw = time.monotonic()
                     cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, self.build_hud_state(redraw, camera_ok), self.min_vis, redraw))
-                    cv2.waitKey(1)
+                    if not self.handle_key(cv2.waitKey(1)):
+                        result = "quit"
+                        break
                 if self.window_closed():
                     self.window_open = False
                     if self.menubar_alive():
@@ -4268,7 +4299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--window-pos", nargs=2, type=int, metavar=("X", "Y"), help="window position, e.g. on the mini display (saved)")
     p.add_argument("--size", type=parse_size, help="HUD size WxH, default 1024x600 (saved)")
     p.add_argument("--fullscreen", action="store_true", help="start fullscreen")
-    p.add_argument("--fps", type=int, help="processing frame rate cap (default 15)")
+    p.add_argument("--fps", type=int, help="processing frame rate cap (default 10)")
     p.add_argument("--model", choices=["lite", "full"], help="pose model: lite = fastest, full = more accurate")
     p.add_argument("--mute", action="store_true", help="start muted")
     p.add_argument("--no-mirror", action="store_true", help="do not mirror the preview")
