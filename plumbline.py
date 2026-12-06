@@ -663,6 +663,7 @@ MIN_SHOULDER_TO_EAR = 1.4
 SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
 GUESS_WIDTH = 0.85
+TURNED_WIDTH = 0.6
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 CALIB_MAX_SPREAD = 0.03
@@ -710,6 +711,11 @@ def implausible(m, baseline: Optional[dict]) -> bool:
         return False
     narrower = sw is None or m.shoulder_width is None or m.shoulder_width < sw * GUESS_WIDTH
     return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL and narrower
+
+
+def turned_away(m, baseline: Optional[dict]) -> bool:
+    sw = (baseline or {}).get("shoulder_width")
+    return bool(m is not None and sw and m.shoulder_width is not None and m.shoulder_width < sw * TURNED_WIDTH)
 
 
 def calibration_problem(samples: list, baseline: dict, view: str) -> Optional[str]:
@@ -888,14 +894,15 @@ class StatusFilter:
         if raw == self.level:
             self._candidate = None
             return self.level
-        if self.level is None or raw is None:
+        if raw is None or (self.level is None and raw == GOOD):
             self.level = raw
             self._candidate = None
             return self.level
+        start = GOOD if self.level is None else self.level
         if raw != self._candidate:
             self._candidate = raw
             self._since = now
-        elif now - self._since >= (self.hold_s if raw > self.level else min(0.4, self.hold_s)):
+        elif now - self._since >= (self.hold_s if raw > start else min(0.4, self.hold_s)):
             self.level = raw
             self._candidate = None
         return self.level
@@ -1874,6 +1881,9 @@ class Hud:
         my = (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2
         g["ear_y"] += my - g["shoulder_y"]
         g["mid_x"], g["shoulder_y"] = mx, my
+        ears = [i for i in (L_EAR, R_EAR) if visibility(lm, i) >= min_vis and in_frame(lm, i)]
+        if ears:
+            g["ear_x"] = sum(lm[i].x for i in ears) / len(ears)
         return g
 
     def figure_transform(self, shape, lm, st: HudState, min_vis: float, x0, y0, x1, y1):
@@ -1888,7 +1898,7 @@ class Hud:
         g = self.anchored_ghost(lm, st, min_vis)
         if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
             sw = g["shoulder_width"] * fw
-            add(g["mid_x"] * fw, g["ear_y"] * fh, sw)
+            add(g.get("ear_x", g["mid_x"]) * fw, g["ear_y"] * fh, sw)
             ys.append(g["shoulder_y"] * fh + sw * 0.06)
         hidden = st.level is None and st.framing == "shoulders"
         ear_ids = [i for i in (L_EAR, R_EAR) if lm is not None and visibility(lm, i) >= min_vis and in_frame(lm, i)]
@@ -1939,7 +1949,7 @@ class Hud:
         if all(g.get(k) is not None for k in ("mid_x", "shoulder_y", "shoulder_width", "ear_y")):
             gl = to_canvas(g["mid_x"] - g["shoulder_width"] / 2, g["shoulder_y"])
             gr = to_canvas(g["mid_x"] + g["shoulder_width"] / 2, g["shoulder_y"])
-            gh = to_canvas(g["mid_x"], g["ear_y"])
+            gh = to_canvas(g.get("ear_x", g["mid_x"]), g["ear_y"])
             gr_px = max(self.L(8), int(abs(gr[0] - gl[0]) * 0.2))
             band = max(self.L(10), int(gr_px * 0.55))
             for col, grow in ((ghost_edge, self.L(2)), (ghost_fill, 0)):
@@ -2020,7 +2030,7 @@ class Hud:
         elif not st.calibrated:
             caption = "Calibrate to set your ghost"
         elif not pts or st.level is None:
-            caption = "Shoulders below the picture" if st.framing == "shoulders" else "Sit in front of the camera"
+            caption = {"shoulders": "Shoulders below the picture", "turned": "Turn to face the screen"}.get(st.framing, "Sit in front of the camera")
         elif st.level == GOOD:
             caption = "Lined up with your ghost"
         else:
@@ -2282,6 +2292,10 @@ class Hud:
             badge, label, color = None, "Can't see you", C_SOFT
             tip = "Shoulders out of view. Sit back or tilt the screen down."
             sub, sub_color = "Posture isn't judged until your shoulders are back in view.", C_DIM
+        elif st.level is None and st.framing == "turned":
+            badge, label, color = None, "Turned away", C_SOFT
+            tip = "Face the screen to be checked."
+            sub, sub_color = "Posture isn't judged while you're turned.", C_DIM
         elif st.level is None:
             tip = "Sit in front of the camera"
         elif mode == "slouch":
@@ -3711,6 +3725,8 @@ class App:
             tip = self.recalibrate_hint() or ""
         if status == "noperson" and self.framing == "shoulders":
             labels["noperson"], tip = "Can't see you", "Shoulders out of view. Sit back or tilt the screen down."
+        if status == "noperson" and self.framing == "turned":
+            labels["noperson"], tip = "Turned away", "Face the screen to be checked."
         if status == "nocam" and self.alerter.calls.mic_in_use():
             labels["nocam"], tip = "On a call", "Camera busy. Continues after the call."
         if status in ("good", "check", "slouch") and self.baseline is None:
@@ -3930,6 +3946,8 @@ class App:
                         raw_metrics = compute_metrics(landmarks, iw, ih, self.view, self.min_vis)
                         if self.calib_until is None and not self.unreliable() and implausible(raw_metrics, self.baseline):
                             raw_metrics, framing = None, "shoulders"
+                        elif self.calib_until is None and not self.unreliable() and turned_away(raw_metrics, self.baseline):
+                            raw_metrics, framing = None, "turned"
                     if raw_metrics is not None:
                         self.last_metrics_at = loop_start
                         self.framing = None

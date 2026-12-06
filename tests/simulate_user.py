@@ -493,6 +493,14 @@ def build_scenario() -> None:
         guessed = P.Metrics(shoulder_y=0.64, ear_y=0.41, shoulder_width=0.27)
         shrug = P.Metrics(shoulder_y=0.66, ear_y=0.41, shoulder_width=0.40)
         check(P.implausible(guessed, base) and not P.implausible(shrug, base), "guessed chin shoulders are dropped, a real shrug is kept")
+        check(P.turned_away(P.Metrics(shoulder_width=0.2), base) and not P.turned_away(P.Metrics(shoulder_width=0.3), base), "turned body (half-width shoulders) is not judged")
+        f = P.StatusFilter(1.2)
+        f.update(P.GOOD, 0.0)
+        f.update(None, 1.0)
+        early = f.update(P.BAD, 1.1)
+        f.update(P.BAD, 1.5)
+        late = f.update(P.BAD, 2.4)
+        check(early is None and late == P.BAD, "coming back after a blank still waits the hold before Slouch")
         app = SIM.app
         saved = (app.camera_uid, app._probe_result, app._gone_asked, app.cameras)
         app.camera_uid = "uid-b"
