@@ -1348,6 +1348,7 @@ class HudState:
     sound_name: str = "Bubbles"
     moved: bool = False
     moved_text: str = ""
+    camera_menu: list = field(default_factory=list)
     calibrated_at: Optional[str] = None
     on_call: bool = False
 
@@ -1374,6 +1375,7 @@ class Hud:
         self.coach_last: Optional[str] = None
         self.coach_alpha = 0.0
         self.coach_start = 0.0
+        self.camera_chip: Optional[tuple] = None
         self._coach_candidate: Optional[str] = None
         self._coach_candidate_since = 0.0
 
@@ -1879,15 +1881,42 @@ class Hud:
             self._register(x, 20, x + w, 54, f"tab:{key}")
             x += w + 6
         self.compact_button(canvas, 912, 20, 1004, 54, "Hide", "hide")
-        right = 900.0
+        right = 886.0
         dot = C_GOOD if st.camera_ok and not st.paused else C_NEUTRAL
         cam = f"{st.camera_name} {DOT} {'live' if st.camera_ok and not st.paused else 'off'}"
         tw = self.text_w(cam, 12, 2) / self.s
+        chip0, chip1 = right - tw - 22, right + 20
+        if st.camera_menu or self._hovered(chip0, 22, chip1, 52):
+            self.box(canvas, chip0, 22, chip1, 52, 15, C_TRACK if st.camera_menu else C_TILE)
         self.text(canvas, cam, right, 42, 12, C_SOFT, 2, align="right")
         cv2.circle(canvas, (self.X(right - tw - 10), self.Y(37.5)), self.L(4), dot, -1, cv2.LINE_AA)
+        chevron = np.array([(self.X(right + 6), self.Y(35)), (self.X(right + 10), self.Y(40)), (self.X(right + 14), self.Y(35))])
+        cv2.polylines(canvas, [chevron], False, C_SOFT, self.L(1.6), cv2.LINE_AA)
+        self._register(chip0, 22, chip1, 52, "camera_menu")
+        self.camera_chip = (chip0, chip1)
         if not st.sound_on:
             note = st.sound_note
             self.text(canvas, note, right - tw - 26, 42, 12, C_CHECK, 2, align="right")
+
+    def camera_menu(self, canvas, st: HudState) -> None:
+        x1 = self.camera_chip[1] if self.camera_chip else 906
+        x0 = x1 - 260
+        y0 = 58
+        row_h = 40
+        y1 = y0 + 12 + row_h * len(st.camera_menu)
+        self.shade(canvas, x0 + 3, y0 + 4, x1 + 3, y1 + 4, 12, (0, 0, 0), 0.5)
+        self.box(canvas, x0, y0, x1, y1, 12, C_CHIP)
+        self.box(canvas, x0, y0, x1, y1, 12, C_LINE, 1)
+        for i, (value, label, note, selected) in enumerate(st.camera_menu):
+            ry = y0 + 6 + i * row_h
+            if self._hovered(x0 + 6, ry, x1 - 6, ry + row_h):
+                self.box(canvas, x0 + 6, ry, x1 - 6, ry + row_h, 8, C_TRACK)
+            if selected:
+                self.glyph(canvas, "check", x0 + 24, ry + row_h / 2, 9, C_GOOD)
+            self.text(canvas, label, x0 + 42, ry + 26, 14, C_TEXT if selected else C_SOFT, 2, max_w=150)
+            if note:
+                self.text(canvas, note, x1 - 18, ry + 26, 11, C_DIM, 1, align="right")
+            self._register(x0 + 6, ry, x1 - 6, ry + row_h, f"camsel:{value}")
 
     def hero(self, canvas, st: HudState, mode: str, x0, y0, x1, y1) -> None:
         bg = C_TILE
@@ -2283,6 +2312,8 @@ class Hud:
         else:
             self.dashboard(canvas, frame, landmarks, st, mode, min_vis)
 
+        if st.camera_menu:
+            self.camera_menu(canvas, st)
         if st.toast and st.tab != "dashboard":
             self.pill(canvas, st.toast, self.W / 2, self.H - 40, 14, C_TEXT, C_BG, alpha=0.9)
         if st.show_help:
@@ -2536,6 +2567,7 @@ class App:
         self.tab = "dashboard"
         self.demo_until: Optional[float] = None
         self.mover = MoveDetector()
+        self.camera_menu_open = False
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2616,9 +2648,17 @@ class App:
             action = self.hud.button_at(x, y)
             if action:
                 self.clicks.append(action)
+            elif self.camera_menu_open:
+                self.clicks.append("dismiss")
 
     def handle_click(self, action: str) -> None:
-        if action == "calibrate":
+        was_open = self.camera_menu_open
+        self.camera_menu_open = False
+        if action == "camera_menu":
+            self.camera_menu_open = not was_open
+        elif action.startswith("camsel:"):
+            self.apply_setting(f"camera:={action[7:]}")
+        elif action == "calibrate":
             self.tab = "dashboard"
             self.start_calibration()
         elif action == "pause":
@@ -3013,6 +3053,9 @@ class App:
             return True
         ch = chr(key & 0xFF).lower()
         now = time.monotonic()
+        if key == 27 and self.camera_menu_open:
+            self.camera_menu_open = False
+            return True
         if ch == "q" or key == 27:
             return False
         if ch == "?" or ch == "/":
@@ -3055,6 +3098,21 @@ class App:
         cam = self.config["camera"]
         self.cameras = camera_names() or self.cameras
         return bool(cam["require_external"] or not cam["auto_select"]) and resolve_camera(cam, self.max_scan, self.cameras) is None
+
+    def camera_menu_rows(self) -> list[tuple]:
+        cam = self.config["camera"]
+        rows = [("auto", "Auto", "GoPro first", bool(cam["auto_select"]))]
+        for index, name in sorted(self.cameras.items()):
+            if any(w in name.lower() for w in SKIP_CAMERA_WORDS):
+                continue
+            if index == self.camera_index:
+                note = "live"
+            elif is_builtin_camera(name, cam["ignore_words"]):
+                note = "built-in"
+            else:
+                note = ""
+            rows.append((str(index), camera_label(name) if camera_label(name) == "iPhone" else name, note, not cam["auto_select"] and cam["index"] == index))
+        return rows
 
     def current_camera_name(self) -> str:
         return self.cameras.get(self.camera_index, "") if self.camera_index is not None else ""
@@ -3257,6 +3315,7 @@ class App:
             sound_name=SOUND_STYLES[self.alerter.style][0],
             moved=self.recalibrate_hint() is not None,
             moved_text=self.recalibrate_hint() or "",
+            camera_menu=self.camera_menu_rows() if self.camera_menu_open else [],
             calibrated_at=baseline.get("calibrated_at"),
             on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )

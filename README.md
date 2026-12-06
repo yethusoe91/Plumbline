@@ -61,6 +61,7 @@ Everything runs on your machine. The only network call is a one-time download of
 - **Video calls.** macOS usually shares the camera, so monitoring continues during a call with chimes muted. If the call app takes the camera, the dashboard shows **On a call** and resumes by itself afterwards.
 - **Looking down at a phone.** When your nose drops well below your ears (head pitched down), the tip becomes "Lift your phone to eye level" and the chime comes after half the delay, because your eyes are not on the screen. Needs a calibration made with this version.
 - **iPhone as camera (Continuity Camera).** No GoPro? Mount an iPhone (iOS 16+, same Apple ID, Wi-Fi and Bluetooth on) near the monitor, landscape, at eye height, on a charger. It works with the MacBook lid closed on an external display. **Auto** picks the GoPro first, then the iPhone; the iPhone's "Desk View" camera is never used. Android works through a virtual-webcam app such as DroidCam or Camo.
+- **Camera menu.** Click the camera name in the top bar to switch camera (Auto, HERO9, iPhone, FaceTime). Esc or a click outside closes it.
 - **New camera → recalibrate.** Calibration remembers its camera; on a different camera the dashboard asks "New camera. Recalibrate?".
 - **GoPro front-screen alerts** run only while the GoPro is the active camera.
 - **Quiet chimes.**

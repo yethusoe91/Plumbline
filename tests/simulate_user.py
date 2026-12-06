@@ -259,6 +259,13 @@ def key(ch: str):
     return press
 
 
+def key_code(code: int):
+    def press():
+        SIM.keys.append(code)
+    press.__name__ = f"key_{code}"
+    return press
+
+
 def pose(name: str):
     def set_pose():
         SIM.pose = name
@@ -485,6 +492,14 @@ def build_scenario() -> None:
     at(t + 40, command({"cmd": "camera_auto"}))
     at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))
     at(t + 46.2, lambda: check(SIM.app.recalibrate_hint() is None, "back on the calibrated camera: no recalibrate hint"))
+    at(t + 47.0, click_action("camera_menu"))
+    capture("19a_camera_menu", t + 47.3)
+    at(t + 47.2, lambda: check(SIM.app.camera_menu_open, "clicking the camera name opens the camera menu"))
+    at(t + 47.4, key_code(27))
+    at(t + 47.5, lambda: check(SIM.app.camera_menu_open is False and not SIM.app.quit_requested, "Esc closes the camera menu (does not quit)"))
+    at(t + 47.7, click_action("camera_menu"))
+    at(t + 48.0, click_action("camsel:auto"))
+    at(t + 48.2, lambda: check(not SIM.app.camera_menu_open and SIM.app.config["camera"]["auto_select"], "picking Auto in the menu closes it and keeps Auto"))
 
     at(t + 50, lambda: SIM.connected.__setitem__(0, False))
     at(t + 70, lambda: check(state()["status"] == "waiting", "unplugging the GoPro: waits and does not use FaceTime"))
