@@ -4,13 +4,10 @@ from __future__ import annotations
 import copy
 import json
 import math
-import re
 import sys
 import tempfile
 import time as real_time
 import traceback
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import cv2
@@ -284,6 +281,18 @@ def click(x: int, y: int):
     return do_click
 
 
+def click_action(action: str):
+    def do_click():
+        pos = SIM.app.hud.button_center(action)
+        if pos is None:
+            SIM.check(False, f"button '{action}' is on screen")
+            return
+        SIM.app.on_mouse(P.cv2.EVENT_MOUSEMOVE, pos[0], pos[1], 0, None)
+        SIM.app.on_mouse(P.cv2.EVENT_LBUTTONUP, pos[0], pos[1], 0, None)
+    do_click.__name__ = f"click_{action}"
+    return do_click
+
+
 def capture(name: str, t: float) -> None:
     SIM.captures[name] = t
 
@@ -413,67 +422,47 @@ def build_scenario() -> None:
     t = 4760.0
     at(t, key("h"))
     capture("15_history", t + 2)
-    at(t + 3, lambda: check(SIM.app.show_history, "H opens history"))
+    at(t + 3, lambda: check(SIM.app.tab == "history", "H opens the History tab"))
     at(t + 4, key("h"))
+    at(t + 5, lambda: check(SIM.app.tab == "dashboard", "H again goes back to the dashboard"))
     at(t + 6, key("?"))
     capture("16_keys_help", t + 8)
     at(t + 9, key("?"))
 
     capture("17_buttons", t + 14)
     capture("17b_paused_buttons", t + 28)
-    at(t + 12, click(953, 522))
+    at(t + 12, click_action("mute"))
     at(t + 13, lambda: check(SIM.app.alerter.muted, "clicking the Mute button mutes"))
-    at(t + 15, click(953, 522))
+    at(t + 15, click_action("mute"))
     at(t + 16, lambda: check(not SIM.app.alerter.muted, "clicking Unmute unmutes"))
-    at(t + 18, click(683, 522))
+    at(t + 18, click_action("calibrate"))
     at(t + 19, lambda: check(SIM.app.calib_until is not None, "clicking Calibrate starts calibration"))
-    at(t + 24, click(773, 522))
+    at(t + 24, click_action("pause"))
     at(t + 25, lambda: check(SIM.app.paused == "manual", "clicking Pause pauses"))
-    at(t + 26, click(677, 459))
-    at(t + 27, lambda: check(SIM.app.paused is None, "clicking Resume now on the paused screen resumes"))
+    at(t + 26, click_action("pause"))
+    at(t + 27, lambda: check(SIM.app.paused is None, "clicking Resume resumes"))
 
-    def settings_tests():
-        srv = SIM.app.settings
-        base = f"http://127.0.0.1:{srv.port}"
-        page = urllib.request.urlopen(srv.url).read().decode()
-        check("How to sit" in page and "This week" in page and "Camera" in page, "settings page opens with How to sit, This week, Camera")
-        try:
-            urllib.request.urlopen(base + "/")
-            check(False, "settings page without the secret link is refused")
-        except urllib.error.HTTPError as exc:
-            check(exc.code == 404, "settings page without the secret link is refused")
-        form: dict[str, str] = {}
-        for tag in re.findall(r"<input[^>]+>", page):
-            name = re.search(r"name='([^']+)'", tag)
-            if not name:
-                continue
-            value = re.search(r"value='([^']*)'", tag)
-            kind = re.search(r"type='([^']+)'", tag).group(1)
-            if kind in ("checkbox", "radio") and " checked" not in tag:
-                continue
-            form[name.group(1)] = value.group(1) if value else ""
-        for select in re.findall(r"<select[^>]*name='([^']+)'[^>]*>(.*?)</select>", page, re.S):
-            chosen = re.search(r"<option value='([^']*)' selected", select[1])
-            if chosen:
-                form[select[0]] = chosen.group(1)
-        before_bools = dict(SIM.app.config["alerts"])
-        form["alerts.slouch_alert_s"] = "15"
-        form["camera.choice"] = "1"
-        data = "&".join(f"{urllib.request.quote(k)}={urllib.request.quote(v)}" for k, v in form.items()).encode()
-        resp = urllib.request.urlopen(urllib.request.Request(srv.url, data=data, headers={"Origin": base}))
-        check(resp.status == 200 and "Saved" in resp.read().decode(), "saving settings shows 'Saved'")
-        check(SIM.app.config["alerts"]["slouch_alert_s"] == 15, "changed chime delay is applied")
-        check(SIM.app.config["alerts"]["mute_during_calls"] == before_bools["mute_during_calls"], "saving keeps other options unchanged")
-        check(SIM.app.switch_requested, "choosing FaceTime in settings asks for a camera switch")
-        try:
-            urllib.request.urlopen(urllib.request.Request(srv.url, data=b"x=1", headers={"Origin": "http://evil.example"}))
-            check(False, "settings rejects posts from other websites")
-        except urllib.error.HTTPError as exc:
-            check(exc.code == 403, "settings rejects posts from other websites")
-        saved = json.loads((WORK / "config.json").read_text())
-        check(saved["alerts"]["slouch_alert_s"] == 15, "settings are saved to config.json")
-
-    at(t + 30, settings_tests)
+    capture("18_settings", t + 31)
+    at(t + 29, click_action("tab:settings"))
+    at(t + 30, lambda: check(SIM.app.tab == "settings", "clicking the Settings tab opens settings"))
+    at(t + 31.5, click_action("set:alerts.slouch_alert_s:+"))
+    at(t + 32, lambda: check(SIM.app.config["alerts"]["slouch_alert_s"] == 15, "Settings + raises the chime delay to 15 s"))
+    at(t + 32.2, click_action("set:sensitivity:=high"))
+    at(t + 32.6, lambda: check(abs(SIM.app.config["posture"]["neck_drop_warn"] - 0.07) < 1e-6, "Sensitivity High tightens the thresholds"))
+    at(t + 32.8, click_action("set:sensitivity:=normal"))
+    at(t + 33.0, click_action("set:sound"))
+    at(t + 33.2, lambda: check(SIM.app.alerter.muted, "Sound switch off mutes"))
+    at(t + 33.4, click_action("set:sound"))
+    at(t + 33.5, click_action("set:alerts.quiet_hours.enabled"))
+    at(t + 33.6, lambda: check(SIM.app.config["alerts"]["quiet_hours"]["enabled"], "Quiet hours switch turns on"))
+    at(t + 33.7, click_action("set:alerts.quiet_hours.enabled"))
+    at(t + 33.75, lambda: SIM.app.config["alerts"]["quiet_hours"].__setitem__("start", "22:00"))
+    at(t + 33.8, click_action("set:quiet.start:+"))
+    at(t + 33.9, lambda: check(SIM.app.config["alerts"]["quiet_hours"]["start"] == "23:00", "Quiet from + moves the start to 23:00"))
+    at(t + 34.0, lambda: check(json.loads((WORK / "config.json").read_text())["alerts"]["slouch_alert_s"] == 15, "settings are saved to config.json"))
+    at(t + 34.2, click_action("set:camera:=1"))
+    at(t + 34.4, lambda: check(SIM.app.switch_requested or SIM.grabbers[-1] == 1, "choosing FaceTime in settings asks for a camera switch"))
+    at(t + 35, click_action("tab:dashboard"))
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
     at(t + 40, command({"cmd": "camera_auto"}))
     at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))
@@ -486,7 +475,7 @@ def build_scenario() -> None:
 
     def hide_click():
         SIM.app.menubar_alive = lambda: True
-        click(950, 564)()
+        click_action("hide")()
 
     capture("18_before_hide", t + 93)
     at(t + 93.5, hide_click)
@@ -496,10 +485,15 @@ def build_scenario() -> None:
         SIM.app.window_visible = True
 
     at(t + 94.6, unhide)
-    at(t + 95, command({"cmd": "toggle_window"}))
-    at(t + 97, lambda: check(not SIM.app.window_open and state()["window_visible"] is False, "menu 'Hide mini screen' closes the window"))
-    at(t + 99, command({"cmd": "toggle_window"}))
-    at(t + 101, lambda: check(SIM.app.window_open, "menu 'Show mini screen' opens it again"))
+    at(t + 95.5, command({"cmd": "settings"}))
+    at(t + 96.5, lambda: check(SIM.app.tab == "settings", "menu 'Settings' opens the Settings tab"))
+    at(t + 96.8, command({"cmd": "how_to_sit"}))
+    capture("19_how_to_sit", t + 98.5)
+    at(t + 98.5, lambda: check(SIM.app.tab == "dashboard" and SIM.app.demo_until is not None, "menu 'How to sit' plays the demo on the dashboard"))
+    at(t + 99.2, command({"cmd": "toggle_window"}))
+    at(t + 100, lambda: check(not SIM.app.window_open and state()["window_visible"] is False, "menu 'Hide mini screen' closes the window"))
+    at(t + 100.5, command({"cmd": "toggle_window"}))
+    at(t + 102, lambda: check(SIM.app.window_open, "menu 'Show mini screen' opens it again"))
 
     def history_checks():
         day = SIM.app.history.today()

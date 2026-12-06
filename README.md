@@ -52,15 +52,16 @@ Everything runs on your machine. The only network call is a one-time download of
   - On connect, Plumbline sets the rear-screen saver to 1 min (the rear screen goes dark to save power and heat) and the front-screen saver to "Never", so alerts can always light the front screen. Change these under `gopro_screen.apply_on_connect`: setting `159` is the rear saver (1 = 1 min, 0 = never) and `158` is the front saver (0 = never, 1 = match rear). `86` = 0 keeps GoPro voice control (the always-listening microphone) off, and `87` = 0 mutes camera beeps.
   - Press `G` to turn the feature on or off.
 - **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color. While you slouch, the bob fills up with red like a gauge; it is full when the chime plays. No text by default.
-  - The menu keeps daily actions only: show / hide the mini screen, calibrate, history, pause for 30 min or until tomorrow (or resume), mute, **How to sit…**, settings and quit.
+  - The menu keeps daily actions only: show / hide the mini screen, calibrate, history, pause for 30 min or until tomorrow (or resume), mute, **How to sit…** (plays the coach on the dashboard), **Settings…** (opens the Settings tab) and quit.
   - Closing the mini-screen window keeps Plumbline running in the menu bar. Choose **Show mini screen** to bring it back.
-- **Settings page.** **Settings…** in the menu opens a local page (127.0.0.1 only, secret link). It has an animated **How to sit** guide, this week's summary, camera choice, start at login, alerts, quiet hours, GoPro options, the menu-bar % option and (folded away) posture sensitivity. Changes apply at once and are saved to `config.json`.
+- **Mini app tabs.** The mini screen has three tabs: **Dashboard** (status and tip, a small camera view with the posture lines, Today / Good streak / Sitting, last 7 days, most common issue, last 24 h, and the coach card when posture is wrong), **History** (7-day chart) and **Settings**. Click a tab, or press `Tab`, `H` or `,`.
+- **Settings tab.** Change chime delay, repeat, stand-up and eye-break times, sound, mute during calls, quiet hours, sensitivity (Low / Normal / High), camera (Auto / HERO9 / FaceTime), GoPro alerts, start at login, % in the menu bar and the weekly summary. Changes apply at once and are saved to `config.json`. No browser, no web server.
 - **Quiet chimes.**
   - Chimes are muted automatically while any app uses the microphone (Zoom, Meet, FaceTime calls).
   - Optional quiet hours, for example 22:00 to 09:00.
   - The footer shows why sound is off: Muted, Quiet hours or On a call.
 - **Last 24 h strip** under the video: one block per 30 min, colored by the posture you had most in that half hour; grey means away.
-- **Most common issue**: the history view (`H`) shows which problem happened most today (head forward, leaning in, uneven shoulders, head tilt) and the hour it happens most.
+- **Most common issue**: the dashboard and the History tab (`H`) shows which problem happened most today (head forward, leaning in, uneven shoulders, head tilt) and the hour it happens most.
 - **Weekly summary**: a desktop notification on Sunday at 20:00 with your 7-day average, best day, breaks and most common issue.
 - Press `?` on the mini screen to show all keys.
 - Only one copy runs at a time.
@@ -76,7 +77,9 @@ Everything runs on your machine. The only network call is a one-time download of
 | `C` | Calibrate: sit upright, press C, hold still 3 s. The baseline is saved to `config.json` |
 | `M` | Mute / unmute chimes (saved) |
 | `P` | Pause / resume. The camera is released while paused |
-| `H` | Show / hide the 7-day history chart |
+| `H` | History tab (press again for the dashboard) |
+| `,` | Settings tab |
+| `Tab` | Next tab |
 | `R` | Reset session timers (sitting, slouch, streak). History is kept |
 | `F` | Toggle fullscreen on the display the window is on (saved) |
 | `N` | Switch to the next camera; pins it and turns auto-select off (saved) |

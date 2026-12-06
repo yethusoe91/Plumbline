@@ -10,13 +10,10 @@ import math
 import os
 import platform
 import re
-import secrets
 import shutil
 import signal
 import html as html_lib
 import struct
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
 import subprocess
 import sys
 import threading
@@ -24,7 +21,7 @@ import time
 import urllib.request
 import wave
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Optional
 
@@ -80,6 +77,7 @@ DEFAULT_CONFIG = {
     "posture": {
         "view": "front",
         "status_hold_s": 1.2,
+        "sensitivity": "normal",
         "neck_drop_warn": 0.10,
         "neck_drop_bad": 0.20,
         "lean_in_warn": 0.10,
@@ -1194,11 +1192,11 @@ KEY_HELP = [
     ("C", "Calibrate (sit upright first)"),
     ("M", "Mute / unmute chimes"),
     ("P", "Pause / resume"),
-    ("H", "History"),
-    ("F", "Fullscreen"),
+    ("H", "History tab"),
+    (",", "Settings tab"),
     ("N", "Next camera"),
     ("G", "GoPro front-screen alerts"),
-    ("R", "Reset session timers"),
+    ("F", "Fullscreen"),
     ("?", "Show / hide this help"),
     ("Q", "Quit Plumbline"),
 ]
@@ -1240,12 +1238,14 @@ class HudState:
     pause_until: Optional[float]
     eye_left: Optional[float]
     eye_total: float
-    show_history: bool
+    tab: str
     show_help: bool
     baseline_ear_y: Optional[float]
     chime_next_s: Optional[float]
     pulse: bool
     away_reset_s: float
+    settings_rows: list = field(default_factory=list)
+    demo: bool = False
 
 
 class Hud:
@@ -1289,15 +1289,23 @@ class Hud:
             self.coach_issue = wanted
             self._coach_candidate = None
 
-    def to_design(self, px: int, py: int) -> tuple[float, float]:
-        return (px - self.ox) / self.s, (py - self.oy) / self.s
-
     def button_at(self, px: int, py: int) -> Optional[str]:
-        x, y = self.to_design(px, py)
-        for x0, y0, x1, y1, action in self.buttons:
-            if x0 <= x <= x1 and y0 <= y <= y1:
+        for x0, y0, x1, y1, action in reversed(self.buttons):
+            if x0 <= px <= x1 and y0 <= py <= y1:
                 return action
         return None
+
+    def button_center(self, action: str) -> Optional[tuple[int, int]]:
+        for x0, y0, x1, y1, name in self.buttons:
+            if name == action:
+                return (x0 + x1) // 2, (y0 + y1) // 2
+        return None
+
+    def _register(self, x0, y0, x1, y1, action: str) -> None:
+        self.buttons.append((self.X(x0), self.Y(y0), self.X(x1), self.Y(y1), action))
+
+    def _hovered(self, x0, y0, x1, y1) -> bool:
+        return self.hover is not None and self.X(x0) <= self.hover[0] <= self.X(x1) and self.Y(y0) <= self.hover[1] <= self.Y(y1)
 
     COACH_TEXT = {
         None: ("HOW TO SIT", "Ears over shoulders", "over hips. Back on the chair."),
@@ -1432,19 +1440,19 @@ class Hud:
             cv2.circle(canvas, P(p), lw(5), C_INK, -1, cv2.LINE_AA)
             cv2.circle(canvas, P(p), lw(5), guide, lw(3), cv2.LINE_AA)
 
-    def compact_button(self, canvas, x0, y0, x1, y1, label: str, action: str) -> None:
-        hovered = self.hover is not None and x0 <= self.hover[0] <= x1 and y0 <= self.hover[1] <= y1
-        self.box(canvas, x0, y0, x1, y1, 9, C_TRACK if hovered else C_TILE)
-        self.text(canvas, label, (x0 + x1) / 2, (y0 + y1) / 2 + 4, 12, C_TEXT if hovered else C_SOFT, 2, max_w=x1 - x0 - 10, align="center")
-        self.buttons.append((x0, y0, x1, y1, action))
+    def compact_button(self, canvas, x0, y0, x1, y1, label: str, action: str, bg=C_TILE) -> None:
+        hovered = self._hovered(x0, y0, x1, y1)
+        self.box(canvas, x0, y0, x1, y1, 9, (C_PAUSE_RING if bg == C_TRACK else C_TRACK) if hovered else bg)
+        self.text(canvas, label, (x0 + x1) / 2, (y0 + y1) / 2 + 5, 13, C_TEXT if hovered else C_SOFT, 2, max_w=x1 - x0 - 10, align="center")
+        self._register(x0, y0, x1, y1, action)
 
     def button(self, canvas, x0, y0, x1, y1, label: str, key: str, action: str) -> None:
-        hovered = self.hover is not None and x0 <= self.hover[0] <= x1 and y0 <= self.hover[1] <= y1
+        hovered = self._hovered(x0, y0, x1, y1)
         self.box(canvas, x0, y0, x1, y1, 10, C_TRACK if hovered else C_TILE)
         self.text(canvas, label, x0 + 14, (y0 + y1) / 2 + 5, 14, C_TEXT if hovered else C_SOFT, 2)
         if key:
             self.text(canvas, key, x1 - 14, (y0 + y1) / 2 + 5, 13, C_DIM, 2, align="right")
-        self.buttons.append((x0, y0, x1, y1, action))
+        self._register(x0, y0, x1, y1, action)
 
     def X(self, v: float) -> int:
         return int(round(self.ox + v * self.s))
@@ -1580,24 +1588,10 @@ class Hud:
             cv2.line(img, P(-0.25, -0.45), P(-0.25, 0.45), color, t, cv2.LINE_AA)
             cv2.line(img, P(0.25, -0.45), P(0.25, 0.45), color, t, cv2.LINE_AA)
 
-    def status_badge(self, img, level: Optional[int], cx: float, cy: float, r: float, color) -> None:
+    def status_badge(self, img, level: Optional[int], cx: float, cy: float, r: float, color, kind: Optional[str] = None) -> None:
         cv2.circle(img, (self.X(cx), self.Y(cy)), self.L(r), color, -1, cv2.LINE_AA)
-        kind = {GOOD: "check", WARN: "bang", BAD: "up"}.get(level, "dash")
+        kind = kind or {GOOD: "check", WARN: "bang", BAD: "up"}.get(level, "dash")
         self.glyph(img, kind, cx, cy, r * 0.55, C_INK)
-
-    def speaker(self, img, x: float, y: float, color, on: bool) -> None:
-        pts = np.array([(self.X(x), self.Y(y - 2)), (self.X(x + 3), self.Y(y - 2)), (self.X(x + 7), self.Y(y - 6)), (self.X(x + 7), self.Y(y + 6)), (self.X(x + 3), self.Y(y + 2)), (self.X(x), self.Y(y + 2))])
-        cv2.fillPoly(img, [pts], color, cv2.LINE_AA)
-        if on:
-            cv2.ellipse(img, (self.X(x + 8), self.Y(y)), (self.L(4), self.L(5)), 0, -60, 60, color, self.L(1.5), cv2.LINE_AA)
-        else:
-            cv2.line(img, (self.X(x + 9), self.Y(y - 4)), (self.X(x + 14), self.Y(y + 4)), color, self.L(1.5), cv2.LINE_AA)
-            cv2.line(img, (self.X(x + 14), self.Y(y - 4)), (self.X(x + 9), self.Y(y + 4)), color, self.L(1.5), cv2.LINE_AA)
-
-    def camera_icon(self, img, x: float, y: float, color) -> None:
-        self._rrect(img, self.X(x), self.Y(y - 5), self.X(x + 10), self.Y(y + 5), self.L(2), color, self.L(1.4))
-        pts = np.array([(self.X(x + 11), self.Y(y - 1)), (self.X(x + 15), self.Y(y - 4)), (self.X(x + 15), self.Y(y + 4)), (self.X(x + 11), self.Y(y + 1))])
-        cv2.polylines(img, [pts], True, color, self.L(1.4), cv2.LINE_AA)
 
     def place_video(self, canvas, frame):
         x0, y0, x1, y1 = self.X(self.VX0), self.Y(self.VY0), self.X(self.VX1), self.Y(self.VY1)
@@ -1625,67 +1619,23 @@ class Hud:
 
     def draw_pose(self, canvas, lm, to_canvas, color, min_vis: float, st: HudState) -> None:
         pts = {i: to_canvas(lm[i].x, lm[i].y) for i in (L_EAR, R_EAR, L_SHOULDER, R_SHOULDER) if visibility(lm, i) >= min_vis}
-        thick = self.L(3)
+        thick = self.L(2.5)
         if L_SHOULDER in pts and R_SHOULDER in pts:
             mx = (pts[L_SHOULDER][0] + pts[R_SHOULDER][0]) // 2
             my = (pts[L_SHOULDER][1] + pts[R_SHOULDER][1]) // 2
-            self.dashed(canvas, (mx, self.Y(60)), (mx, my), (150, 145, 140), self.L(1.5), self.L(4), self.L(6))
+            self.dashed(canvas, (mx, self.Y(self.VY0 + 10)), (mx, my), (150, 145, 140), self.L(1.2), self.L(3), self.L(5))
             if st.baseline_ear_y is not None:
                 by = to_canvas(0.5, st.baseline_ear_y)[1]
-                half = self.L(130)
-                self.dashed(canvas, (mx - half, by), (mx + half, by), (125, 120, 115), self.L(1.5), self.L(6), self.L(6))
-                cv2.putText(canvas, "baseline", (mx + half + self.L(6), by + self.L(4)), FONT, self._font(11, 1)[0], C_SOFT, 1, cv2.LINE_AA)
-                if st.level == BAD and st.issue == "neck" and st.neck_change is not None:
-                    label = f"{st.neck_change:.0f}% neck"
-                    lx = (mx + half + self.L(6) - self.ox) / self.s + 20
-                    ly = (by - self.oy) / self.s + 30
-                    tw = self.text_w(label, 12, 2) / self.s
-                    self.pill(canvas, label, min(lx + tw / 2, self.VX1 - tw / 2 - 20), ly, 12, C_INK, C_BAD, weight=2, pad=8)
-            bob = np.array([(mx, my + self.L(4)), (mx - self.L(9), my - self.L(10)), (mx, my - self.L(16)), (mx + self.L(9), my - self.L(10))])
+                half = self.L(70)
+                self.dashed(canvas, (mx - half, by), (mx + half, by), (125, 120, 115), self.L(1.2), self.L(5), self.L(5))
+            bob = np.array([(mx, my + self.L(3)), (mx - self.L(6), my - self.L(7)), (mx, my - self.L(11)), (mx + self.L(6), my - self.L(7))])
             cv2.fillPoly(canvas, [bob], color, cv2.LINE_AA)
         for a, b in ((L_EAR, R_EAR), (L_EAR, L_SHOULDER), (R_EAR, R_SHOULDER), (L_SHOULDER, R_SHOULDER)):
             if a in pts and b in pts:
                 cv2.line(canvas, pts[a], pts[b], color, thick, cv2.LINE_AA)
         for p in pts.values():
-            cv2.circle(canvas, p, self.L(6), C_INK, -1, cv2.LINE_AA)
-            cv2.circle(canvas, p, self.L(6), color, self.L(3), cv2.LINE_AA)
-
-    def draw_strip(self, canvas, st: HudState, live_color) -> None:
-        for i, alpha in enumerate((0.2, 0.4, 0.6, 0.8)):
-            top = self.VY1 - 84 + i * 21
-            px0, py0, px1, py1 = self.X(self.VX0), self.Y(top), self.X(self.VX1), self.Y(top + 21)
-            roi = canvas[py0:py1, px0:px1]
-            canvas[py0:py1, px0:px1] = cv2.addWeighted(roi, 1 - alpha, np.full_like(roi, C_BG), alpha, 0)
-        x0, x1 = self.VX0 + 14, self.VX1 - 14
-        totals = [sum(slot) for slot in st.slots]
-        desk = sum(totals)
-        good = sum(slot[0] for slot in st.slots)
-        hours, minutes = divmod(int(desk // 60), 60)
-        desk_text = f"{hours} h {minutes:02d} m" if hours else f"{minutes} m"
-        right = f"{desk_text} at desk"
-        if desk >= 60:
-            right += f" {DOT} {100 * good / desk:.0f}% good"
-        self.text(canvas, "Last 24 h", x0, self.VY1 - 51, 11, C_TEXT, 2)
-        self.text(canvas, right, x1, self.VY1 - 51, 11, C_SOFT, 1, align="right")
-        gap = 2
-        n = len(st.slots)
-        bw = (x1 - x0 - gap * (n - 1)) / n
-        bottom = self.VY1 - 28
-        for i, slot in enumerate(st.slots):
-            bx0 = x0 + i * (bw + gap)
-            if i == n - 1 and live_color is not None:
-                color, height = live_color, 14
-            elif totals[i] < 60:
-                color, height = C_LINE, 4
-            else:
-                color, height = COLOR[int(np.argmax(slot))], 14
-            self.box(canvas, bx0, bottom - height, bx0 + bw, bottom, 2, color)
-        now = dt.datetime.now()
-        for i in (0, 12, 24, 36):
-            moment = now - dt.timedelta(minutes=30 * (n - 1 - i))
-            label = f"{moment.hour:02d}:{0 if moment.minute < 30 else 30:02d}"
-            self.text(canvas, label, x0 + i * (bw + gap), self.VY1 - 12, 10, C_DIM, 1)
-        self.text(canvas, "now", x1, self.VY1 - 12, 10, C_TEXT, 1, align="right")
+            cv2.circle(canvas, p, self.L(4), C_INK, -1, cv2.LINE_AA)
+            cv2.circle(canvas, p, self.L(4), color, self.L(2), cv2.LINE_AA)
 
     def tile(self, canvas, x0, y0, x1, y1, label: str, value: str, value_color=C_TEXT, label_right: Optional[str] = None) -> None:
         self.box(canvas, x0, y0, x1, y1, 12, C_TILE)
@@ -1693,139 +1643,6 @@ class Hud:
         if label_right:
             self.text(canvas, label_right, x1 - 14, y0 + 21, 12, C_DIM, 2, align="right")
         self.text(canvas, value, x0 + 14, y0 + 61, 34, value_color, 2, max_w=x1 - x0 - 28)
-
-    def footer(self, canvas, st: HudState, x0: float, x1: float, color) -> None:
-        y = self.VY1 - 8
-        self.speaker(canvas, x0, y - 4, C_CHECK if not st.sound_on else color, st.sound_on)
-        w = self.text(canvas, st.sound_note, x0 + 20, y, 12, C_CHECK if not st.sound_on else color, 1) / self.s
-        cx = x0 + 20 + w + 16
-        self.camera_icon(canvas, cx, y - 4, color)
-        self.text(canvas, "Front screen: " + ("alerts" if st.front_screen else "off"), cx + 20, y, 12, color, 1)
-        self.text(canvas, "? keys", x1, y, 12, color, 1, align="right")
-
-    def panel_live(self, canvas, st: HudState, eye_mode: bool) -> None:
-        x0, x1 = self.PX0 + 10, self.PX1 - 8
-        color = self.level_color
-        badge_level, label = st.level, LABEL[st.level]
-        if st.calibrating_left is not None:
-            badge_level, label, color = None, "Hold still", C_EYE
-        elif not st.calibrated:
-            badge_level, label, color = None, "Set up", C_NEUTRAL
-        self.status_badge(canvas, badge_level, x0 + 20, 55, 20, color)
-        self.text(canvas, label, x0 + 52, 76, 60, color, 3, max_w=x1 - x0 - 52)
-        tip = st.tip
-        if st.calibrating_left is not None:
-            tip = "Sit upright and hold still"
-        elif not st.calibrated:
-            tip = "Sit upright, then press C"
-        elif st.level is None:
-            tip = "Sit in front of the camera"
-        self.text(canvas, tip, x0, 108, 19, C_TEXT, 2, max_w=x1 - x0)
-        mid = (x0 + x1) / 2
-        if eye_mode:
-            self.tile(canvas, x0, 134, mid - 5, 218, "EYE BREAKS", str(int(st.today.get("eye_breaks", 0))))
-        else:
-            self.tile(canvas, x0, 134, mid - 5, 218, "GOOD STREAK", fmt_duration(st.streak_s))
-        pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
-        self.tile(canvas, mid + 5, 134, x1, 218, "TODAY", pct_text)
-        bx = x1 - 14 - 7 * 5 - 6 * 3
-        for i, (_, pct) in enumerate(st.week):
-            height = 6 if pct is None else max(4, 30 * pct / 100)
-            bar_color = C_TEXT if i == len(st.week) - 1 else C_MUTED_BAR
-            self.box(canvas, bx + i * 8, 202 - height, bx + i * 8 + 5, 202, 2, bar_color)
-        ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
-        sit_color = C_TEXT if ratio < 0.85 else C_CHECK if ratio < 1 else C_BAD
-        self.tile(canvas, x0, 228, x1, 326, "SITTING", fmt_duration(st.sit_s), sit_color, f"BREAK AT {fmt_duration(st.break_s)}")
-        self.box(canvas, x0 + 14, 306, x1 - 14, 312, 3, C_TRACK)
-        fill = (x1 - 28 - x0) * min(1.0, ratio)
-        if fill > 3:
-            self.box(canvas, x0 + 14, 306, x0 + 14 + fill, 312, 3, sit_color)
-        if self.coach_alpha > 0.01 and self.coach_last is not None:
-            px0, py0, px1, py1 = self.X(x0) - 1, self.Y(336) - 1, self.X(x1) + 1, self.Y(494) + 1
-            before = canvas[py0:py1, px0:px1].copy()
-            self.coach_card(canvas, x0, 336, x1, 494, self.coach_last, self.now, C_TILE, C_TEXT, C_DIM)
-            if self.coach_alpha < 0.99:
-                canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], self.coach_alpha, before, 1 - self.coach_alpha, 0)
-        mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
-        actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"))
-        gap = 6
-        bw = (x1 - x0 - gap * (len(actions) - 1)) / len(actions)
-        for i, (label, action) in enumerate(actions):
-            bx = x0 + i * (bw + gap)
-            self.compact_button(canvas, bx, 502, bx + bw, 542, label, action)
-        self.text(canvas, "? keys", x0 + 2, self.VY1 - 8, 12, C_DIM, 1)
-        self.compact_button(canvas, x1 - 110, 551, x1, 577, "Hide window", "hide")
-
-    def panel_slouch(self, canvas, st: HudState) -> None:
-        self.box(canvas, self.PX0, self.VY0, self.PX1, self.VY1, 14, C_SLOUCH_PANEL)
-        x0, x1 = self.PX0 + 12, self.PX1 - 10
-        self.status_badge(canvas, BAD, x0 + 20, 55, 20, C_BAD)
-        self.text(canvas, "Slouch", x0 + 52, 76, 60, C_BAD, 3)
-        self.text(canvas, "SLOUCHING FOR", x0, 116, 12, C_SLOUCH_SOFT, 2)
-        self.text(canvas, fmt_duration(st.slouch_s), x0, 186, 88, (255, 255, 255), 3)
-        self.box(canvas, x0, 210, x1, 318, 12, C_BAD)
-        self.text(canvas, "DO THIS", x0 + 16, 236, 12, C_INK, 2)
-        self.text(canvas, st.tip, x0 + 16, 268, 24, C_INK, 3, max_w=x1 - x0 - 32)
-        self.text(canvas, st.sub_tip, x0 + 16, 296, 14, C_INK, 2, max_w=x1 - x0 - 32)
-        self.coach_card(canvas, x0, 330, x1, 520, self.coach_issue or st.issue, self.now, bgr("33191A"), (255, 255, 255), C_SLOUCH_SOFT)
-        if not st.sound_on:
-            note = f"{st.sound_note} {DOT} no chime"
-        elif st.chime_next_s is not None:
-            note = f"Chime played {DOT} next in {int(st.chime_next_s)} s"
-        else:
-            note = "Chime after 10 s"
-        y = self.VY1 - 8
-        self.text(canvas, note, x0, y, 12, C_SLOUCH_SOFT, 1)
-        self.text(canvas, "M to unmute" if st.sound_note == "Muted" else "M to mute", x1, y, 12, C_SLOUCH_SOFT, 1, align="right")
-
-    def left_eye(self, canvas, st: HudState) -> None:
-        self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_EYE_BG)
-        cx, cy, r = (self.VX0 + self.VX1) / 2, 200, 88
-        center = (self.X(cx), self.Y(cy))
-        cv2.circle(canvas, center, self.L(r), C_EYE_TRACK, self.L(10), cv2.LINE_AA)
-        frac = 0.0 if not st.eye_total else max(0.0, min(1.0, (st.eye_left or 0) / st.eye_total))
-        if frac > 0:
-            cv2.ellipse(canvas, center, (self.L(r), self.L(r)), -90, 0, 360 * frac, C_EYE, self.L(10), cv2.LINE_AA)
-        self.text(canvas, str(math.ceil(st.eye_left or 0)), cx, cy + 22, 72, C_TEXT, 3, align="center")
-        self.text(canvas, "seconds", cx, cy + 48, 13, (245, 217, 185), 1, align="center")
-        self.text(canvas, "Look far away", cx, cy + 142, 40, C_EYE, 3, align="center")
-        self.text(canvas, "Find something 6 m / 20 ft away", cx, cy + 180, 18, C_EYE_SOFT, 1, align="center")
-        self.text(canvas, "and let your eyes relax.", cx, cy + 206, 18, C_EYE_SOFT, 1, align="center")
-
-    def left_paused(self, canvas, st: HudState) -> None:
-        self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_PAUSE_BG)
-        cx, cy = (self.VX0 + self.VX1) / 2, 210
-        cv2.circle(canvas, (self.X(cx), self.Y(cy)), self.L(48), C_PAUSE_RING, self.L(2), cv2.LINE_AA)
-        self.glyph(canvas, "pause", cx, cy, 20, C_SOFT)
-        self.text(canvas, "Paused", cx, cy + 100, 44, C_SOFT, 3, align="center")
-        if st.paused == "locked":
-            lines = ("Screen locked. Camera released.", "Resumes when you unlock.")
-        elif st.paused == "timed" and st.pause_until:
-            lines = (f"Paused until {time.strftime('%H:%M', time.localtime(st.pause_until))}. Camera released.", "Press P to resume now.")
-        else:
-            lines = ("Camera released.", "Press P to resume.")
-        self.text(canvas, lines[0], cx, cy + 140, 18, C_DIM, 1, align="center", max_w=560)
-        self.text(canvas, lines[1], cx, cy + 166, 18, C_DIM, 1, align="center")
-        self.pill(canvas, f"Away {int(st.away_reset_s)} s+ counts as a break", cx, cy + 208, 13, C_SOFT, C_CHIP, weight=1)
-
-    def left_message(self, canvas, title: str, line: str) -> None:
-        self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_PAUSE_BG)
-        cx = (self.VX0 + self.VX1) / 2
-        self.text(canvas, title, cx, 290, 26, C_SOFT, 3, align="center")
-        self.text(canvas, line, cx, 322, 16, C_DIM, 1, align="center")
-
-    def panel_paused(self, canvas, st: HudState) -> None:
-        x0, x1 = self.PX0 + 10, self.PX1 - 8
-        self.text(canvas, "SO FAR TODAY", x0, 48, 12, C_DIM, 2)
-        pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
-        w = self.text(canvas, pct_text, x0, 100, 60, pct_color(st.today_pct), 3) / self.s
-        self.text(canvas, "good posture", x0 + w + 10, 100, 15, C_DIM, 1)
-        mid = (x0 + x1) / 2
-        self.tile(canvas, x0, 124, mid - 5, 208, "BREAKS", str(int(st.today.get("breaks", 0))))
-        self.tile(canvas, mid + 5, 124, x1, 208, "BEST STREAK", fmt_duration(st.today.get("best_streak_s", 0)))
-        for i, (label, key, action) in enumerate((("Resume now", "P", "pause"), ("History", "H", "history"), ("Hide window", "", "hide"))):
-            top = self.VY1 - 140 + i * 48
-            self.button(canvas, x0, top, x1, top + 40, label, key, action)
 
     def history_view(self, canvas, st: HudState) -> None:
         x0, x1 = self.VX0, self.VX1
@@ -1908,6 +1725,285 @@ class Hud:
             self.text(canvas, desc, x + 62, y - 2, 18, C_SOFT, 1)
         self.text(canvas, "Press ? to close", 60, 540, 14, C_DIM, 1)
 
+    @contextmanager
+    def video_rect(self, x0: float, y0: float, x1: float, y1: float):
+        self.VX0, self.VY0, self.VX1, self.VY1 = x0, y0, x1, y1
+        try:
+            yield
+        finally:
+            for name in ("VX0", "VY0", "VX1", "VY1"):
+                self.__dict__.pop(name, None)
+
+    @contextmanager
+    def content_area(self, top: float):
+        saved = (self.ox, self.oy, self.s)
+        k = (self.H - 20 - top) / (self.H - 21 - 21)
+        new_s = self.s * k
+        self.ox = saved[0] + (self.W * saved[2] - self.W * new_s) / 2
+        self.oy = saved[1] + top * saved[2] - 21 * new_s
+        self.s = new_s
+        try:
+            yield
+        finally:
+            self.ox, self.oy, self.s = saved
+
+    def tabs(self, canvas, st: HudState) -> None:
+        x = 20.0
+        for key, label in (("dashboard", "Dashboard"), ("history", "History"), ("settings", "Settings")):
+            w = self.text_w(label, 14, 2) / self.s + 32
+            active = st.tab == key
+            hovered = self._hovered(x, 20, x + w, 54)
+            if active or hovered:
+                self.box(canvas, x, 20, x + w, 54, 17, C_TRACK if active else C_TILE)
+            self.text(canvas, label, x + w / 2, 42, 14, C_TEXT if active else C_DIM, 2, align="center")
+            self._register(x, 20, x + w, 54, f"tab:{key}")
+            x += w + 6
+        self.compact_button(canvas, 912, 20, 1004, 54, "Hide", "hide")
+        right = 900.0
+        dot = C_GOOD if st.camera_ok and not st.paused else C_NEUTRAL
+        cam = f"{st.camera_name} {DOT} {'live' if st.camera_ok and not st.paused else 'off'}"
+        tw = self.text_w(cam, 12, 2) / self.s
+        self.text(canvas, cam, right, 42, 12, C_SOFT, 2, align="right")
+        cv2.circle(canvas, (self.X(right - tw - 10), self.Y(37.5)), self.L(4), dot, -1, cv2.LINE_AA)
+        if not st.sound_on:
+            note = st.sound_note
+            self.text(canvas, note, right - tw - 26, 42, 12, C_CHECK, 2, align="right")
+
+    def hero(self, canvas, st: HudState, mode: str, x0, y0, x1, y1) -> None:
+        bg = C_TILE
+        color = self.level_color
+        badge = st.level
+        label = LABEL[st.level]
+        tip = st.tip
+        tip_color = C_TEXT
+        right_label, right_value = None, None
+        sub = ""
+        if mode == "paused":
+            badge, label, color = None, "Paused", C_SOFT
+            if st.paused == "locked":
+                tip = "Screen locked. Resumes when you unlock."
+            elif st.paused == "timed" and st.pause_until:
+                tip = f"Until {time.strftime('%H:%M', time.localtime(st.pause_until))}. Camera released."
+            else:
+                tip = "Camera released. Press Resume to continue."
+        elif mode == "nocam":
+            badge, label, color, tip = None, "Camera", C_NEUTRAL, "Camera not available. Reconnecting..."
+        elif mode == "eye":
+            bg, badge, label, color = C_EYE_BG, None, "Look far away", C_EYE
+            tip = "Find something 6 m / 20 ft away and relax your eyes."
+        elif st.calibrating_left is not None:
+            badge, label, color = None, "Hold still", C_EYE
+            tip = "Sit upright and stay still"
+            right_label, right_value = "CALIBRATING", str(math.ceil(st.calibrating_left))
+        elif not st.calibrated:
+            badge, label, color = None, "Set up", C_NEUTRAL
+            tip = "Sit upright, then press Calibrate"
+        elif st.level is None:
+            tip = "Sit in front of the camera"
+        elif mode == "slouch":
+            bg = bgr("2A1513")
+            right_label, right_value = "SLOUCHING FOR", fmt_duration(st.slouch_s)
+            sub = st.sub_tip
+        if mode in ("live", "slouch") and st.calibrated and st.calibrating_left is None and st.break_s > 0 and st.sit_s >= st.break_s and mode != "slouch":
+            tip, tip_color = f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", C_CHECK
+        self.box(canvas, x0, y0, x1, y1, 16, bg)
+        self.status_badge(canvas, badge, x0 + 40, y0 + 46, 22, color, "pause" if mode == "paused" else None)
+        self.text(canvas, label, x0 + 74, y0 + 66, 52, color, 3, max_w=(x1 - x0) - 74 - (190 if right_value else 24))
+        self.text(canvas, tip, x0 + 22, y0 + 104, 19, tip_color, 2, max_w=x1 - x0 - 44 - (0 if not right_value else 150))
+        if sub:
+            self.text(canvas, sub, x0 + 22, y0 + 126, 13, C_SLOUCH_SOFT, 1, max_w=x1 - x0 - 200)
+        if mode == "eye" and st.eye_left is not None:
+            cx, cy, r = x1 - 64, (y0 + y1) / 2, 40
+            cv2.circle(canvas, (self.X(cx), self.Y(cy)), self.L(r), C_EYE_TRACK, self.L(7), cv2.LINE_AA)
+            frac = max(0.0, min(1.0, st.eye_left / st.eye_total)) if st.eye_total else 0
+            if frac > 0:
+                cv2.ellipse(canvas, (self.X(cx), self.Y(cy)), (self.L(r), self.L(r)), -90, 0, 360 * frac, C_EYE, self.L(7), cv2.LINE_AA)
+            self.text(canvas, str(math.ceil(st.eye_left)), cx, cy + 12, 32, C_TEXT, 3, align="center")
+        elif right_value:
+            self.text(canvas, right_label, x1 - 22, y0 + 34, 11, C_SLOUCH_SOFT if mode == "slouch" else C_DIM, 2, align="right")
+            self.text(canvas, right_value, x1 - 22, y0 + 92, 52, (255, 255, 255), 3, align="right")
+
+    def stat_tiles(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
+        gap = 10
+        w = (x1 - x0 - 2 * gap) / 3
+        a0, a1 = x0, x0 + w
+        pct_text = "--" if st.today_pct is None else f"{st.today_pct:.0f}%"
+        self.tile(canvas, a0, y0, a1, y1, "TODAY", pct_text, pct_color(st.today_pct) if st.today_pct is not None else C_TEXT)
+        bx = a1 - 14 - 7 * 6
+        for i, (_, pct) in enumerate(st.week):
+            height = 5 if pct is None else max(4, 28 * pct / 100)
+            self.box(canvas, bx + i * 6, y1 - 16 - height, bx + i * 6 + 4, y1 - 16, 2, C_TEXT if i == len(st.week) - 1 else C_MUTED_BAR)
+        b0 = a1 + gap
+        self.tile(canvas, b0, y0, b0 + w, y1, "GOOD STREAK", fmt_duration(st.streak_s))
+        c0 = b0 + w + gap
+        ratio = st.sit_s / st.break_s if st.break_s > 0 else 0
+        sit_color = C_TEXT if ratio < 0.85 else C_CHECK if ratio < 1 else C_BAD
+        self.tile(canvas, c0, y0, x1, y1, "SITTING", fmt_duration(st.sit_s), sit_color, f"/ {int(st.break_s // 60)} m")
+        self.box(canvas, c0 + 14, y1 - 16, x1 - 14, y1 - 11, 2.5, C_TRACK)
+        fill = (x1 - 14 - c0 - 14) * min(1.0, ratio)
+        if fill > 3:
+            self.box(canvas, c0 + 14, y1 - 16, c0 + 14 + fill, y1 - 11, 2.5, sit_color)
+
+    def week_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        self.text(canvas, "LAST 7 DAYS", x0 + 14, y0 + 22, 11, C_DIM, 2)
+        n = len(st.week)
+        gap = 8
+        bw = (x1 - x0 - 28 - gap * (n - 1)) / n
+        top, bottom = y0 + 50, y1 - 26
+        goal = bottom - (bottom - top) * 0.8
+        self.dashed(canvas, (self.X(x0 + 14), self.Y(goal)), (self.X(x1 - 14), self.Y(goal)), C_LINE, self.L(1), self.L(3), self.L(4))
+        for i, (day, pct) in enumerate(st.week):
+            bx = x0 + 14 + i * (bw + gap)
+            today = i == n - 1
+            if pct is None:
+                self.box(canvas, bx, bottom - 3, bx + bw, bottom, 1.5, C_LINE)
+            else:
+                bt = bottom - (bottom - top) * pct / 100
+                self.box(canvas, bx, bt, bx + bw, bottom, 4, pct_color(pct))
+                self.text(canvas, f"{pct:.0f}", bx + bw / 2, bt - 5, 10, C_TEXT if today else C_DIM, 2, align="center")
+            self.text(canvas, "Today" if today else day.strftime("%a")[:2], bx + bw / 2, y1 - 9, 10, C_TEXT if today else C_DIM, 2 if today else 1, align="center")
+
+    def issue_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        self.text(canvas, "MOST COMMON ISSUE TODAY", x0 + 14, y0 + 22, 11, C_DIM, 2, max_w=x1 - x0 - 28)
+        if st.top_issue:
+            issue, hour = st.top_issue
+            self.text(canvas, ISSUE_NAMES[issue], x0 + 14, y0 + 56, 19, C_TEXT, 3, max_w=x1 - x0 - 28)
+            if hour is not None:
+                self.text(canvas, f"Mostly around {hour:02d}:00", x0 + 14, y0 + 78, 12, C_DIM, 1)
+        else:
+            self.text(canvas, "Nothing yet", x0 + 14, y0 + 56, 19, C_DIM, 3)
+        today = st.today
+        stats = ((str(int(today.get("slouch_alerts", 0))), "alerts"), (str(int(today.get("breaks", 0))), "breaks"), (str(int(today.get("eye_breaks", 0))), "eye breaks"))
+        cw = (x1 - x0 - 28) / 3
+        for i, (value, name) in enumerate(stats):
+            cx = x0 + 14 + i * cw
+            self.text(canvas, value, cx, y1 - 26, 20, C_TEXT, 3)
+            self.text(canvas, name, cx, y1 - 10, 10, C_DIM, 1)
+
+    def strip_card(self, canvas, st: HudState, x0, y0, x1, y1, live_color) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        ix0, ix1 = x0 + 14, x1 - 14
+        totals = [sum(slot) for slot in st.slots]
+        desk = sum(totals)
+        good = sum(slot[0] for slot in st.slots)
+        hours, minutes = divmod(int(desk // 60), 60)
+        desk_text = f"{hours} h {minutes:02d} m" if hours else f"{minutes} m"
+        right = f"{desk_text} at desk"
+        if desk >= 60:
+            right += f" {DOT} {100 * good / desk:.0f}% good"
+        self.text(canvas, "LAST 24 H", ix0, y0 + 22, 11, C_DIM, 2)
+        self.text(canvas, right, ix1, y0 + 22, 11, C_SOFT, 1, align="right")
+        gap = 2
+        n = len(st.slots)
+        bw = (ix1 - ix0 - gap * (n - 1)) / n
+        bottom = y1 - 28
+        for i, slot in enumerate(st.slots):
+            bx0 = ix0 + i * (bw + gap)
+            if i == n - 1 and live_color is not None:
+                color, height = live_color, 40
+            elif totals[i] < 60:
+                color, height = C_LINE, 4
+            else:
+                color, height = COLOR[int(np.argmax(slot))], 40
+            self.box(canvas, bx0, bottom - height, bx0 + bw, bottom, 2, color)
+        now = dt.datetime.now()
+        for i in (0, 12, 24, 36):
+            moment = now - dt.timedelta(minutes=30 * (n - 1 - i))
+            self.text(canvas, f"{moment.hour:02d}:{0 if moment.minute < 30 else 30:02d}", ix0 + i * (bw + gap), y1 - 10, 10, C_DIM, 1)
+        self.text(canvas, "now", ix1, y1 - 10, 10, C_TEXT, 1, align="right")
+
+    def camera_tile(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float, x0, y0, x1, y1) -> None:
+        with self.video_rect(x0, y0, x1, y1):
+            if mode in ("live", "slouch", "eye") and frame is not None:
+                to_canvas = self.place_video(canvas, frame)
+                if landmarks is not None:
+                    self.draw_pose(canvas, landmarks, to_canvas, self.level_color, min_vis, st)
+            else:
+                self.box(canvas, x0, y0, x1, y1, 14, C_PAUSE_BG)
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                if mode == "paused":
+                    cv2.circle(canvas, (self.X(cx), self.Y(cy)), self.L(30), C_PAUSE_RING, self.L(2), cv2.LINE_AA)
+                    self.glyph(canvas, "pause", cx, cy, 13, C_SOFT)
+                else:
+                    self.text(canvas, "No camera", cx, cy + 6, 16, C_DIM, 2, align="center")
+        if st.toast:
+            self.pill(canvas, st.toast, (x0 + x1) / 2, y1 - 22, 12, C_TEXT, C_BG, alpha=0.85, pad=10)
+
+    def dashboard(self, canvas, frame, landmarks, st: HudState, mode: str, min_vis: float) -> None:
+        self.hero(canvas, st, mode, 20, 64, 650, 200)
+        self.stat_tiles(canvas, st, 20, 210, 650, 304)
+        self.week_card(canvas, st, 20, 314, 330, 452)
+        self.issue_card(canvas, st, 340, 314, 650, 452)
+        self.strip_card(canvas, st, 20, 462, 650, 580, self.level_color if st.level is not None and mode in ("live", "slouch") else None)
+        self.camera_tile(canvas, frame, landmarks, st, mode, min_vis, 660, 64, 1004, 322)
+        issue = None if st.demo else self.coach_last
+        alpha = 1.0 if st.demo else self.coach_alpha
+        if alpha > 0.01 and (st.demo or self.coach_last is not None):
+            bx0, by0, bx1, by1 = 660, 332, 1004, 520
+            bg, fg, sub = (bgr("2A1513"), (255, 255, 255), C_SLOUCH_SOFT) if mode == "slouch" else (C_TILE, C_TEXT, C_DIM)
+            px0, py0, px1, py1 = self.X(bx0) - 1, self.Y(by0) - 1, self.X(bx1) + 1, self.Y(by1) + 1
+            before = canvas[py0:py1, px0:px1].copy()
+            self.coach_card(canvas, bx0, by0, bx1, by1, issue, self.now, bg, fg, sub)
+            if alpha < 0.99:
+                canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], alpha, before, 1 - alpha, 0)
+        actions = (
+            ("Calibrate", "calibrate"),
+            ("Resume" if st.paused else "Pause", "pause"),
+            ("Unmute" if st.sound_note == "Muted" else "Mute", "mute"),
+        )
+        gap = 8
+        bw = (1004 - 660 - gap * 2) / 3
+        for i, (label, action) in enumerate(actions):
+            bx = 660 + i * (bw + gap)
+            self.compact_button(canvas, bx, 530, bx + bw, 580, label, action)
+
+    def settings_view(self, canvas, st: HudState) -> None:
+        cols = {0: (20.0, 504.0), 1: (520.0, 1004.0)}
+        ys = {0: 66.0, 1: 66.0}
+        for row in st.settings_rows:
+            col = row.get("col", 0)
+            x0, x1 = cols[col]
+            y = ys[col]
+            kind = row["kind"]
+            if kind == "header":
+                self.text(canvas, row["label"], x0 + 4, y + 22, 11, C_DIM, 2)
+                ys[col] = y + 30
+                continue
+            h = 44.0
+            if kind == "action":
+                self.compact_button(canvas, x0, y, x1, y + h, row["label"], row["action"])
+                ys[col] = y + h + 6
+                continue
+            self.box(canvas, x0, y, x1, y + h, 10, C_TILE)
+            self.text(canvas, row["label"], x0 + 14, y + 27, 14, C_TEXT, 2, max_w=(x1 - x0) * 0.5)
+            if kind == "toggle":
+                on = bool(row["value"])
+                tx1, tx0 = x1 - 14, x1 - 60
+                self.box(canvas, tx0, y + 11, tx1, y + 33, 11, C_GOOD if on else C_LINE)
+                knob = tx1 - 11 if on else tx0 + 11
+                cv2.circle(canvas, (self.X(knob), self.Y(y + 22)), self.L(8.5), (255, 255, 255) if on else C_SOFT, -1, cv2.LINE_AA)
+                if self._hovered(x0, y, x1, y + h):
+                    self.box(canvas, x0, y, x1, y + h, 10, C_TRACK, 1)
+                self._register(x0, y, x1, y + h, row["action"])
+            elif kind == "stepper":
+                self.compact_button(canvas, x1 - 52, y + 6, x1 - 10, y + h - 6, "+", row["action"] + ":+", C_TRACK)
+                self.text(canvas, row["value"], x1 - 100, y + 28, 15, C_TEXT, 2, align="center")
+                self.compact_button(canvas, x1 - 190, y + 6, x1 - 148, y + h - 6, "-", row["action"] + ":-", C_TRACK)
+            elif kind == "segment":
+                ox = x1 - 10
+                for value, label, selected in reversed(row["options"]):
+                    w = self.text_w(label, 12, 2) / self.s + 22
+                    bx0 = ox - w
+                    hovered = self._hovered(bx0, y + 7, ox, y + h - 7)
+                    if selected or hovered:
+                        self.box(canvas, bx0, y + 7, ox, y + h - 7, 8, C_TRACK if selected else C_LINE)
+                    self.text(canvas, label, bx0 + w / 2, y + 27, 12, C_TEXT if selected else C_DIM, 2, align="center")
+                    self._register(bx0, y + 7, ox, y + h - 7, f"{row['action']}:={value}")
+                    ox = bx0 - 4
+            ys[col] = y + h + 6
+
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.empty((self.h, self.w, 3), dtype=np.uint8)
         canvas[:] = C_BG
@@ -1923,67 +2019,41 @@ class Hud:
         self.update_coach(st, now)
         target_alpha = 1.0 if self.coach_issue is not None else 0.0
         self.coach_alpha += (target_alpha - self.coach_alpha) * (1 - math.exp(-dt_s / 0.15))
-        if st.show_history:
-            mode = "history"
-        elif st.paused:
+        if st.paused:
             mode = "paused"
         elif not st.camera_ok:
             mode = "nocam"
         elif st.eye_left is not None:
             mode = "eye"
+        elif st.level == BAD and st.slouch_s > 0 and st.calibrated:
+            mode = "slouch"
         else:
             mode = "live"
-        slouching = mode == "live" and st.level == BAD and st.slouch_s > 0
 
-        if mode == "history":
-            self.history_view(canvas, st)
-        elif mode == "paused":
-            self.left_paused(canvas, st)
-            self.panel_paused(canvas, st)
-        elif mode == "nocam":
-            self.left_message(canvas, "Camera not available", "Reconnecting...")
-            self.panel_live(canvas, st, False)
+        self.tabs(canvas, st)
+        if st.tab == "history":
+            with self.content_area(66):
+                self.history_view(canvas, st)
+        elif st.tab == "settings":
+            self.settings_view(canvas, st)
+        else:
+            self.dashboard(canvas, frame, landmarks, st, mode, min_vis)
+
+        if mode == "slouch":
+            border_color, border = C_BAD, 5
         elif mode == "eye":
-            self.left_eye(canvas, st)
-            self.panel_live(canvas, st, True)
-        else:
-            if frame is not None:
-                to_canvas = self.place_video(canvas, frame)
-                if landmarks is not None:
-                    self.draw_pose(canvas, landmarks, to_canvas, self.level_color, min_vis, st)
-            else:
-                self.box(canvas, self.VX0, self.VY0, self.VX1, self.VY1, 14, C_VIDEO)
-            cx = (self.VX0 + self.VX1) / 2
-            self.pill(canvas, f"{st.camera_name} {DOT} live", self.VX0 + 14 + self.text_w(f"{st.camera_name} {DOT} live", 12, 2) / self.s / 2 + 12, 44, 12, C_SOFT, C_BG, alpha=0.72)
-            if st.calibrating_left is not None:
-                self.pill(canvas, f"Hold still  {math.ceil(st.calibrating_left)}", cx, 260, 28, C_INK, C_EYE, weight=3, pad=20)
-            elif not st.calibrated:
-                self.pill(canvas, "Sit upright, then press C to calibrate", cx, 90, 15, C_TEXT, C_BG, alpha=0.8)
-            elif st.level is None:
-                self.pill(canvas, "No person detected", cx, 260, 20, C_TEXT, C_BG, alpha=0.8, weight=2, pad=16)
-            if st.break_s > 0 and st.sit_s >= st.break_s:
-                self.pill(canvas, f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", cx, self.VY1 - 108, 16, C_INK, C_CHECK, weight=3, pad=16)
-            self.draw_strip(canvas, st, self.level_color if st.level is not None else None)
-            if slouching:
-                self.panel_slouch(canvas, st)
-            else:
-                self.panel_live(canvas, st, False)
-
-        if mode in ("live", "eye") and not slouching:
-            border_color, border = (C_EYE if mode == "eye" else self.level_color), 3
-        elif slouching:
-            border_color, border = C_BAD, 6
-        else:
+            border_color, border = C_EYE, 3
+        elif mode in ("paused", "nocam"):
             border_color, border = C_LINE, 3
-        if slouching and st.pulse and st.slouch_alerting:
+        else:
+            border_color, border = self.level_color, 3
+        if mode == "slouch" and st.pulse and st.slouch_alerting:
             phase = 0.5 + 0.5 * math.sin(now * 2 * math.pi * 1.2)
             glow = tuple(int(c * (0.25 + 0.35 * phase)) for c in C_BAD)
             self.box(canvas, 3, 3, self.W - 3, self.H - 3, 26, glow, 4)
         self.box(canvas, 8 + border / 2, 8 + border / 2, self.W - 8 - border / 2, self.H - 8 - border / 2, 22, border_color, border)
-
-        if st.toast:
-            target_x = (self.VX0 + self.VX1) / 2 if mode in ("live", "eye") else self.W / 2
-            self.pill(canvas, st.toast, target_x, self.VY1 - 150 if mode == "live" else self.H - 60, 15, C_TEXT, C_BG, alpha=0.85)
+        if st.toast and st.tab != "dashboard":
+            self.pill(canvas, st.toast, self.W / 2, self.H - 40, 14, C_TEXT, C_BG, alpha=0.9)
         if st.show_help:
             self.help_overlay(canvas)
         return canvas
@@ -2132,158 +2202,6 @@ def write_state(state: dict) -> None:
         pass
 
 
-SETTINGS_FIELDS = [
-    ("alerts", "Alerts and timers", False, [
-        ("alerts.slouch_alert_s", "Chime after slouching for (seconds)", "float", 1, 120),
-        ("alerts.repeat_s", "Repeat the chime every (seconds)", "float", 10, 900),
-        ("alerts.break_after_min", "Stand-up reminder after sitting (minutes)", "float", 5, 240),
-        ("alerts.eye_break_min", "Eye break every (minutes, 0 = off)", "float", 0, 120),
-        ("alerts.eye_break_s", "Eye break length (seconds)", "float", 5, 120),
-        ("alerts.streak_toast_min", "Celebrate a good streak every (minutes, 0 = off)", "float", 0, 240),
-        ("alerts.away_reset_s", "Time away that counts as a break (seconds)", "float", 10, 1800),
-        ("alerts.notify_on_slouch", "Desktop notification when slouching", "bool"),
-        ("alerts.notify_on_break", "Desktop notification for stand-up breaks", "bool"),
-    ]),
-    ("quiet", "Quiet", False, [
-        ("alerts.mute_during_calls", "Mute chimes while the microphone is in use (calls)", "bool"),
-        ("alerts.quiet_hours.enabled", "Quiet hours (no chimes)", "bool"),
-        ("alerts.quiet_hours.start", "Quiet from", "time"),
-        ("alerts.quiet_hours.end", "Quiet until", "time"),
-    ]),
-    ("gopro", "GoPro front screen", False, [
-        ("gopro_screen.enabled", "Light the GoPro front screen when posture needs attention", "bool"),
-        ("gopro_screen.show_on", "Turn it on", "choice", [("slouch", "As soon as you slouch"), ("alert", "Only when the chime plays"), ("check", "On Check or Slouch")]),
-        ("gopro_screen.on_mode", "Show", "choice", [(3, "Your live view, full screen"), (2, "Your live view"), (1, "Status icons only")]),
-        ("gopro_screen.min_on_s", "Keep it on for at least (seconds)", "float", 1, 60),
-    ]),
-    ("general", "General", False, [
-        ("menubar.show_pct", "Show today's % next to the menu-bar icon", "bool"),
-        ("alerts.weekly_summary", "Weekly summary notification (Sunday 20:00)", "bool"),
-        ("camera.require_external", "Never use the built-in camera automatically", "bool"),
-    ]),
-    ("sensitivity", "Posture sensitivity", True, [
-        ("posture.neck_drop_warn", "Neck drop: Check at (%)", "pct", 2, 60),
-        ("posture.neck_drop_bad", "Neck drop: Slouch at (%)", "pct", 5, 80),
-        ("posture.lean_in_warn", "Lean-in: Check at (%)", "pct", 2, 80),
-        ("posture.lean_in_bad", "Lean-in: Slouch at (%)", "pct", 5, 100),
-        ("posture.shoulder_tilt_warn", "Shoulder tilt: Check at (degrees)", "float", 1, 30),
-        ("posture.shoulder_tilt_bad", "Shoulder tilt: Slouch at (degrees)", "float", 2, 40),
-        ("posture.head_roll_warn", "Head tilt: Check at (degrees)", "float", 2, 40),
-        ("posture.head_roll_bad", "Head tilt: Slouch at (degrees)", "float", 4, 60),
-        ("posture.status_hold_s", "Hold before the status changes (seconds)", "float", 0, 5),
-    ]),
-]
-
-SIT_TIPS = [
-    ("Ears over shoulders, shoulders over hips.", "This is the line Plumbline checks."),
-    ("Back against the chair.", "Keep a small curve in your lower back."),
-    ("Feet flat on the floor.", "Knees about level with your hips."),
-    ("Elbows near 90 degrees, close to your body.", "Shoulders relaxed, not lifted."),
-    ("Top of the screen at or just below eye level.", "About an arm's length away (50-70 cm)."),
-    ("Move every 30-45 minutes.", "The best posture is your next one."),
-]
-
-SIT_SVG = """
-<svg class='sit' viewBox='0 0 380 300' role='img' aria-labelledby='sit-title sit-desc'>
-<title id='sit-title'>How to sit</title>
-<desc id='sit-desc'>A seated figure moves from a slouched pose, with the head forward and back rounded, to an upright pose with ear, shoulder and hip on one vertical line.</desc>
-<line x1='20' y1='272' x2='360' y2='272' stroke='#2C323B' stroke-width='2'/>
-<g stroke='#3A414C' stroke-width='8' stroke-linecap='round' fill='none'>
-<path d='M96 92 L96 186 L194 186'/>
-<path d='M110 186 L110 270 M184 186 L184 270'/>
-<path d='M236 156 L352 156 M248 156 L248 270 M340 156 L340 270'/>
-<path d='M330 156 L330 140 M318 140 L342 140'/>
-</g>
-<rect x='324' y='62' width='10' height='78' rx='3' fill='#4A525E'/>
-<g class='legs' stroke='#C3CAD3' stroke-width='16' stroke-linecap='round' fill='none'>
-<path d='M116 176 L190 176 L196 262 L222 264'/>
-</g>
-<g class='body'>
-<g stroke='#C3CAD3' stroke-width='18' stroke-linecap='round' fill='none'>
-<path class='spine' d='M116 176 L118 106'/>
-<path d='M120 112 L134 152 L236 148' stroke-width='12'/>
-</g>
-<g class='head'>
-<line x1='119' y1='104' x2='121' y2='92' stroke='#C3CAD3' stroke-width='12' stroke-linecap='round'/>
-<circle cx='122' cy='74' r='19' fill='#C3CAD3'/>
-<circle class='ear dot' cx='118' cy='76' r='5'/>
-</g>
-<circle class='shoulder dot' cx='118' cy='108' r='5'/>
-</g>
-<circle class='hip dot' cx='116' cy='176' r='5'/>
-<line class='plumb' x1='116' y1='38' x2='116' y2='186' stroke-width='2' stroke-dasharray='5 6'/>
-<path class='bob' d='M116 196 l-7 -10 l7 -5 l7 5 Z'/>
-</svg>
-"""
-
-SETTINGS_CSS = """
-*{box-sizing:border-box}
-body{margin:0;background:#0B0D10;color:#F2F4F7;font:15px/1.5 -apple-system,BlinkMacSystemFont,Inter,sans-serif}
-a{color:#7CC4FF}
-.wrap{max-width:980px;margin:0 auto;padding:32px 24px 120px;display:grid;grid-template-columns:200px minmax(0,1fr);gap:32px}
-nav{position:sticky;top:24px;align-self:start;display:flex;flex-direction:column;gap:2px}
-nav .brand{font-weight:700;font-size:18px;margin:0 0 14px 10px}
-nav a{color:#A3ACB9;text-decoration:none;padding:8px 10px;border-radius:8px;min-height:36px}
-nav a:hover,nav a:focus-visible{background:#14171C;color:#F2F4F7;outline:none}
-h1{font-size:28px;margin:0 0 4px;letter-spacing:-.01em}
-p.lead{color:#A3ACB9;margin:0 0 24px}
-section{background:#14171C;border-radius:16px;padding:22px 24px;margin-bottom:18px;scroll-margin-top:24px}
-h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#A3ACB9;margin:0 0 14px;font-weight:600}
-.row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid #23272E}
-.row:first-of-type{border-top:0}
-label{flex:1;cursor:pointer}
-input[type=number],input[type=time],select{background:#0B0D10;color:#F2F4F7;border:1px solid #3A404A;border-radius:8px;padding:8px 10px;font:inherit;min-width:130px;min-height:40px}
-input[type=checkbox],input[type=radio]{width:22px;height:22px;accent-color:#3DDC97;cursor:pointer}
-input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #7CC4FF;outline-offset:2px}
-details summary{cursor:pointer;color:#A3ACB9;font-size:13px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;list-style:none;min-height:32px}
-details summary::after{content:' +';color:#6B7380}
-details[open] summary::after{content:' -'}
-details[open] summary{margin-bottom:10px}
-.savebar{position:fixed;left:0;right:0;bottom:0;background:rgba(11,13,16,.92);border-top:1px solid #23272E;padding:14px 24px;display:flex;justify-content:center;gap:16px;align-items:center;backdrop-filter:blur(8px)}
-button{background:#3DDC97;color:#0B0D10;border:0;border-radius:10px;padding:12px 26px;font:600 15px inherit;cursor:pointer;min-height:44px}
-.saved{color:#9FF0C9}
-.sit-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:center}
-.stage{background:#0B0D10;border-radius:14px;padding:12px}
-svg.sit{width:100%;height:auto;display:block}
-.caption{display:flex;justify-content:center;gap:8px;margin-top:6px;font-size:14px;font-weight:600;min-height:22px;position:relative}
-.caption span{position:absolute;transition:none}
-.cap-bad{color:#FF6B5E}.cap-good{color:#3DDC97}
-ol.tips{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
-ol.tips li{display:grid;grid-template-columns:28px 1fr;gap:10px}
-ol.tips .n{width:26px;height:26px;border-radius:50%;background:#1E2A24;color:#3DDC97;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
-ol.tips b{display:block;font-weight:600}
-ol.tips small{color:#A3ACB9;font-size:13px}
-.note{margin:16px 0 0;color:#A3ACB9;font-size:14px}
-.dot{fill:#0B0D10;stroke-width:3}
-.body{transform-box:view-box;transform-origin:116px 176px;animation:body 7s ease-in-out infinite}
-.head{transform-box:view-box;transform-origin:120px 104px;animation:head 7s ease-in-out infinite}
-.plumb{animation:line 7s ease-in-out infinite}
-.bob,.dot{animation:fill 7s ease-in-out infinite}
-.dot{animation-name:ring}
-.cap-bad{animation:showbad 7s ease-in-out infinite}
-.cap-good{animation:showgood 7s ease-in-out infinite}
-@keyframes body{0%,28%{transform:rotate(17deg)}42%,90%{transform:rotate(0)}100%{transform:rotate(17deg)}}
-@keyframes head{0%,28%{transform:translate(10px,4px) rotate(14deg)}42%,90%{transform:none}100%{transform:translate(10px,4px) rotate(14deg)}}
-@keyframes line{0%,30%{stroke:#FF6B5E}42%,90%{stroke:#3DDC97}100%{stroke:#FF6B5E}}
-@keyframes fill{0%,30%{fill:#FF6B5E}42%,90%{fill:#3DDC97}100%{fill:#FF6B5E}}
-@keyframes ring{0%,30%{stroke:#FF6B5E}42%,90%{stroke:#3DDC97}100%{stroke:#FF6B5E}}
-@keyframes showbad{0%,30%{opacity:1}36%,94%{opacity:0}100%{opacity:1}}
-@keyframes showgood{0%,30%{opacity:0}40%,90%{opacity:1}96%,100%{opacity:0}}
-@media (prefers-reduced-motion: reduce){
-.body,.head,.plumb,.bob,.dot,.cap-bad,.cap-good{animation:none}
-.plumb,.dot{stroke:#3DDC97}.bob{fill:#3DDC97}.cap-bad{opacity:0}
-}
-.week{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:end}
-.bars{display:flex;gap:10px;align-items:flex-end;height:150px}
-.bar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:6px;height:100%;font-size:12px;color:#A3ACB9}
-.bar i{display:block;width:100%;border-radius:6px 6px 2px 2px;min-height:3px}
-.bar.today{color:#F2F4F7;font-weight:600}
-.facts{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 16px}
-.facts dt{color:#A3ACB9}.facts dd{margin:0;font-weight:600}
-@media (max-width:760px){.wrap{grid-template-columns:1fr}nav{position:static;flex-direction:row;flex-wrap:wrap}nav .brand{width:100%}.sit-grid,.week{grid-template-columns:1fr}}
-"""
-
-
 def get_path(cfg: dict, dotted: str):
     node = cfg
     for part in dotted.split("."):
@@ -2299,213 +2217,18 @@ def set_path(cfg: dict, dotted: str, value) -> None:
     node[parts[-1]] = value
 
 
-class SettingsServer:
-    def __init__(self, app: "App"):
-        self.app = app
-        self.token = secrets.token_urlsafe(18)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
-        self.port = self.httpd.server_address[1]
-        self.url = f"http://127.0.0.1:{self.port}/{self.token}/"
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    def close(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-
-    def field_html(self, spec) -> str:
-        esc = html_lib.escape
-        path, label, kind = spec[0], spec[1], spec[2]
-        field_id = "f_" + path.replace(".", "_")
-        value = get_path(self.app.config, path)
-        out = [f"<div class='row'><label for='{field_id}'>{esc(label)}</label>"]
-        if kind == "bool":
-            out.append(f"<input type='checkbox' id='{field_id}' name='{esc(path)}' value='1'{' checked' if value else ''}>")
-        elif kind == "time":
-            out.append(f"<input type='time' id='{field_id}' name='{esc(path)}' value='{esc(str(value))}'>")
-        elif kind == "choice":
-            options = "".join(f"<option value='{esc(str(v))}'{' selected' if str(v) == str(value) else ''}>{esc(text)}</option>" for v, text in spec[3])
-            out.append(f"<select id='{field_id}' name='{esc(path)}'>{options}</select>")
-        else:
-            shown = round(float(value) * 100, 1) if kind == "pct" else value
-            out.append(f"<input type='number' id='{field_id}' name='{esc(path)}' value='{esc(str(shown))}' min='{spec[3]}' max='{spec[4]}' step='any'>")
-        out.append("</div>")
-        return "".join(out)
-
-    def sit_html(self) -> str:
-        tips = "".join(f"<li><span class='n'>{i}</span><span><b>{html_lib.escape(t)}</b><small>{html_lib.escape(s)}</small></span></li>" for i, (t, s) in enumerate(SIT_TIPS, 1))
-        return (
-            "<section id='sit' aria-labelledby='sit-h'><h2 id='sit-h'>How to sit</h2><div class='sit-grid'>"
-            f"<div class='stage'>{SIT_SVG}<div class='caption' aria-hidden='true'><span class='cap-bad'>Slouched: head forward, back rounded</span>"
-            "<span class='cap-good'>Upright: ear, shoulder and hip in one line</span></div></div>"
-            f"<ol class='tips'>{tips}</ol></div>"
-            "<p class='note'>Sit like this, then press <b>Calibrate now</b> in the menu (or C on the mini screen). Plumbline measures against that posture.</p></section>"
-        )
-
-    def week_html(self) -> str:
-        history = self.app.history
-        bars = []
-        days = history.last_days(7)
-        for i, (day, pct) in enumerate(days):
-            name = "Today" if i == len(days) - 1 else day.strftime("%a")
-            if pct is None:
-                bar = "<i style='height:3px;background:#2C323B'></i>"
-                label = "-"
-            else:
-                color = "#3DDC97" if pct >= 80 else "#FFB547" if pct >= 60 else "#FF6B5E"
-                bar = f"<i style='height:{max(3, pct):.0f}%;background:{color}'></i>"
-                label = f"{pct:.0f}%"
-            today_cls = " today" if i == len(days) - 1 else ""
-            bars.append(f"<div class='bar{today_cls}'><span>{label}</span>{bar}<span>{name}</span></div>")
-        summary = history.week_summary()
-        if summary:
-            facts = "".join(
-                f"<dt>{html_lib.escape(k)}</dt><dd>{html_lib.escape(v)}</dd>" for k, v in (line.split(": ", 1) for line in summary.split("\n"))
-            )
-            facts_html = f"<dl class='facts'>{facts}</dl>"
-        else:
-            facts_html = "<p class='note'>Not enough posture data yet. Check back after a day at your desk.</p>"
-        return (
-            "<section id='week' aria-labelledby='week-h'><h2 id='week-h'>This week</h2><div class='week'>"
-            f"<div class='bars' role='img' aria-label='Good posture per day, last 7 days'>{''.join(bars)}</div>{facts_html}</div></section>"
-        )
-
-    def camera_html(self) -> str:
-        esc = html_lib.escape
-        cam = self.app.config["camera"]
-        auto = bool(cam["auto_select"])
-        rows = [
-            "<div class='row'><label for='cam_auto'>Auto (prefer the GoPro)</label>"
-            f"<input type='radio' id='cam_auto' name='camera.choice' value='auto'{' checked' if auto else ''}></div>"
-        ]
-        for index, name in sorted(self.app.cameras.items()):
-            in_use = " - in use" if index == self.app.camera_index else ""
-            checked = " checked" if not auto and cam["index"] == index else ""
-            rows.append(
-                f"<div class='row'><label for='cam_{index}'>{esc(name)}{esc(in_use)}</label>"
-                f"<input type='radio' id='cam_{index}' name='camera.choice' value='{index}'{checked}></div>"
-            )
-        login = (
-            "<div class='row'><label for='f_login'>Start Plumbline at login</label>"
-            f"<input type='checkbox' id='f_login' name='login' value='1'{' checked' if login_enabled() else ''}></div>"
-            if APP_BUNDLE.exists()
-            else ""
-        )
-        return f"<section id='camera' aria-labelledby='camera-h'><h2 id='camera-h'>Camera</h2>{''.join(rows)}{login}</section>"
-
-    def render(self, saved: bool) -> bytes:
-        esc = html_lib.escape
-        nav = [("sit", "How to sit"), ("week", "This week"), ("camera", "Camera")] + [(key, title) for key, title, _, _ in SETTINGS_FIELDS]
-        parts = [
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>Plumbline</title><style>{SETTINGS_CSS}</style></head><body><div class='wrap'>"
-            "<nav aria-label='Sections'><div class='brand'>Plumbline</div>"
-            + "".join(f"<a href='#{key}'>{esc(title)}</a>" for key, title in nav)
-            + "</nav><main><h1>Plumbline</h1><p class='lead'>Settings are saved on this Mac only and apply right away.</p>"
-        ]
-        parts.append(self.sit_html())
-        parts.append(self.week_html())
-        parts.append("<form method='post'>")
-        parts.append(self.camera_html())
-        for key, title, collapsed, fields_ in SETTINGS_FIELDS:
-            rows = "".join(self.field_html(spec) for spec in fields_)
-            if collapsed:
-                parts.append(f"<section id='{key}'><details><summary>{esc(title)}</summary>{rows}</details></section>")
-            else:
-                parts.append(f"<section id='{key}' aria-labelledby='{key}-h'><h2 id='{key}-h'>{esc(title)}</h2>{rows}</section>")
-        status = "<span class='saved' role='status'>Saved</span>" if saved else "<span role='status'></span>"
-        parts.append(f"<div class='savebar'>{status}<button type='submit'>Save settings</button></div></form></main></div></body></html>")
-        return "".join(parts).encode()
-
-    def apply(self, form: dict) -> None:
-        cfg = self.app.config
-        for _, _, _, fields_ in SETTINGS_FIELDS:
-            for spec in fields_:
-                path, kind = spec[0], spec[2]
-                raw = form.get(path, [None])[0]
-                if kind == "bool":
-                    set_path(cfg, path, raw == "1")
-                    continue
-                if raw is None:
-                    continue
-                if kind == "time":
-                    if parse_clock(raw):
-                        set_path(cfg, path, raw)
-                elif kind == "choice":
-                    allowed = {str(v): v for v, _ in spec[3]}
-                    if raw in allowed:
-                        set_path(cfg, path, allowed[raw])
-                else:
-                    try:
-                        number = float(raw)
-                    except ValueError:
-                        continue
-                    if not math.isfinite(number):
-                        continue
-                    number = max(spec[3], min(spec[4], number))
-                    set_path(cfg, path, number / 100 if kind == "pct" else number)
-        cam = cfg["camera"]
-        choice = form.get("camera.choice", [None])[0]
-        before = (cam["auto_select"], cam["index"])
-        if choice == "auto":
-            cam["auto_select"] = True
-        elif choice is not None and choice.isdigit() and int(choice) in self.app.cameras:
-            cam["auto_select"], cam["index"] = False, int(choice)
-        if (cam["auto_select"], cam["index"]) != before:
-            self.app.switch_requested = True
-        if APP_BUNDLE.exists():
-            wanted = form.get("login", [None])[0] == "1"
-            if wanted != login_enabled():
-                set_login(wanted)
-        self.app.status.hold_s = float(cfg["posture"]["status_hold_s"])
-        self.app.persist()
-
-    def _handler(self):
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args) -> None:
-                pass
-
-            def _allowed(self) -> bool:
-                return self.headers.get("Host") == f"127.0.0.1:{server.port}" and self.path.split("?")[0] == f"/{server.token}/"
-
-            def do_GET(self) -> None:
-                if not self._allowed():
-                    self.send_error(404)
-                    return
-                body = server.render("saved=1" in self.path)
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self) -> None:
-                if not self._allowed():
-                    self.send_error(404)
-                    return
-                origin = self.headers.get("Origin")
-                if origin and origin != f"http://127.0.0.1:{server.port}":
-                    self.send_error(403)
-                    return
-                length = int(self.headers.get("Content-Length") or 0)
-                if length > 65536:
-                    self.send_error(413)
-                    return
-                server.apply(parse_qs(self.rfile.read(length).decode("utf-8", "replace")))
-                self.send_response(303)
-                self.send_header("Location", f"/{server.token}/?saved=1")
-                self.end_headers()
-
-        return Handler
-
-
-def open_url(url: str) -> None:
-    opener = "open" if SYSTEM == "Darwin" else "xdg-open" if SYSTEM == "Linux" else None
-    if opener:
-        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+SENSITIVITY = {"low": 1.4, "normal": 1.0, "high": 0.7}
+SENSITIVITY_KEYS = (
+    "neck_drop_warn", "neck_drop_bad", "lean_in_warn", "lean_in_bad",
+    "shoulder_tilt_warn", "shoulder_tilt_bad", "head_roll_warn", "head_roll_bad",
+    "side_angle_warn", "side_angle_bad",
+)
+STEPPERS = {
+    "alerts.slouch_alert_s": (5, 60, 5, "{:.0f} s"),
+    "alerts.repeat_s": (30, 600, 30, "{:.0f} s"),
+    "alerts.break_after_min": (15, 120, 5, "{:.0f} min"),
+    "alerts.eye_break_min": (0, 60, 5, "{:.0f} min"),
+}
 
 
 def next_morning(hour: int = 6) -> float:
@@ -2531,11 +2254,8 @@ class App:
         self.lock_probe = ScreenLockProbe()
         self.gopro = GoProScreen(config["gopro_screen"])
         self.inbox = CommandInbox(COMMAND_PATH)
-        try:
-            self.settings: Optional[SettingsServer] = SettingsServer(self)
-        except OSError as exc:
-            print(f"[settings] server failed: {exc}", file=sys.stderr)
-            self.settings = None
+        self.tab = "dashboard"
+        self.demo_until: Optional[float] = None
         self.menubar: Optional[subprocess.Popen] = None
         self._menubar_restarts = 0
         self._last_menubar_check = 0.0
@@ -2552,7 +2272,6 @@ class App:
         self.paused: Optional[str] = None
         self.pause_until: Optional[float] = None
         self._pause_wall = 0.0
-        self.show_history = False
         self.show_help = False
         self.eye_until: Optional[float] = None
         self._streak_milestone = 0.0
@@ -2612,7 +2331,7 @@ class App:
 
     def on_mouse(self, event: int, x: int, y: int, flags: int, param) -> None:
         if event == cv2.EVENT_MOUSEMOVE:
-            self.hud.hover = self.hud.to_design(x, y)
+            self.hud.hover = (x, y)
         elif event == cv2.EVENT_LBUTTONUP:
             action = self.hud.button_at(x, y)
             if action:
@@ -2620,15 +2339,109 @@ class App:
 
     def handle_click(self, action: str) -> None:
         if action == "calibrate":
+            self.tab = "dashboard"
             self.start_calibration()
         elif action == "pause":
             self.toggle_pause()
         elif action == "history":
-            self.show_history = not self.show_history
+            self.toggle_tab("history")
         elif action == "mute":
             self.toggle_mute()
         elif action == "hide":
             self.hide_window()
+        elif action == "quit":
+            self.quit_requested = True
+        elif action.startswith("tab:"):
+            self.tab = action[4:]
+        elif action.startswith("set:"):
+            self.apply_setting(action[4:])
+
+    def toggle_tab(self, tab: str) -> None:
+        self.tab = "dashboard" if self.tab == tab else tab
+
+    def settings_rows(self) -> list[dict]:
+        cfg = self.config
+        alerts, cam = cfg["alerts"], cfg["camera"]
+        rows: list[dict] = [{"col": 0, "kind": "header", "label": "ALERTS"}]
+        labels = {
+            "alerts.slouch_alert_s": "Chime after slouching",
+            "alerts.repeat_s": "Repeat the chime every",
+            "alerts.break_after_min": "Stand-up reminder after",
+            "alerts.eye_break_min": "Eye break every",
+        }
+        for key, (_, _, _, fmt) in STEPPERS.items():
+            value = float(get_path(cfg, key))
+            shown = "Off" if key == "alerts.eye_break_min" and value == 0 else fmt.format(value)
+            rows.append({"col": 0, "kind": "stepper", "label": labels[key], "value": shown, "action": f"set:{key}"})
+        quiet = alerts["quiet_hours"]
+        rows += [
+            {"col": 0, "kind": "header", "label": "QUIET"},
+            {"col": 0, "kind": "toggle", "label": "Sound", "value": not alerts["muted"], "action": "set:sound"},
+            {"col": 0, "kind": "toggle", "label": "Mute during calls", "value": alerts["mute_during_calls"], "action": "set:alerts.mute_during_calls"},
+            {"col": 0, "kind": "toggle", "label": "Quiet hours", "value": quiet["enabled"], "action": "set:alerts.quiet_hours.enabled"},
+            {"col": 0, "kind": "stepper", "label": "Quiet from", "value": quiet["start"], "action": "set:quiet.start"},
+            {"col": 0, "kind": "stepper", "label": "Quiet until", "value": quiet["end"], "action": "set:quiet.end"},
+        ]
+        level = cfg["posture"].get("sensitivity", "normal")
+        camera_options = [("auto", "Auto", bool(cam["auto_select"]))]
+        for index, name in sorted(self.cameras.items()):
+            camera_options.append((str(index), name.split()[0], not cam["auto_select"] and cam["index"] == index))
+        rows += [
+            {"col": 1, "kind": "header", "label": "POSTURE"},
+            {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
+             "options": [(k, k.capitalize(), k == level) for k in ("low", "normal", "high")]},
+            {"col": 1, "kind": "segment", "label": "Camera", "action": "set:camera", "options": camera_options},
+            {"col": 1, "kind": "header", "label": "GOPRO AND APP"},
+            {"col": 1, "kind": "toggle", "label": "GoPro front-screen alerts", "value": self.gopro.enabled, "action": "set:gopro"},
+            {"col": 1, "kind": "toggle", "label": "Start at login", "value": login_enabled(), "action": "set:login"},
+            {"col": 1, "kind": "toggle", "label": "Show % in menu bar", "value": cfg["menubar"]["show_pct"], "action": "set:menubar.show_pct"},
+            {"col": 1, "kind": "toggle", "label": "Weekly summary", "value": alerts["weekly_summary"], "action": "set:alerts.weekly_summary"},
+            {"col": 1, "kind": "header", "label": " "},
+            {"col": 1, "kind": "action", "label": "Calibrate now", "action": "calibrate"},
+            {"col": 1, "kind": "action", "label": "Quit Plumbline", "action": "quit"},
+        ]
+        return rows
+
+    def apply_setting(self, spec: str) -> None:
+        cfg = self.config
+        key, _, op = spec.rpartition(":") if spec.count(":") else (spec, "", "")
+        if not key:
+            key, op = spec, ""
+        if key in STEPPERS and op in ("+", "-"):
+            low, high, step, _ = STEPPERS[key]
+            value = float(get_path(cfg, key)) + (step if op == "+" else -step)
+            set_path(cfg, key, max(low, min(high, value)))
+        elif key in ("quiet.start", "quiet.end") and op in ("+", "-"):
+            quiet = cfg["alerts"]["quiet_hours"]
+            field_name = key.split(".")[1]
+            current = parse_clock(quiet[field_name]) or dt.time(0, 0)
+            hour = (current.hour + (1 if op == "+" else -1)) % 24
+            quiet[field_name] = f"{hour:02d}:00"
+        elif key == "sound":
+            self.alerter.toggle_mute()
+        elif key == "gopro":
+            self.gopro.toggle()
+        elif key == "login":
+            set_login(not login_enabled())
+        elif key in ("alerts.mute_during_calls", "alerts.quiet_hours.enabled", "menubar.show_pct", "alerts.weekly_summary"):
+            set_path(cfg, key, not get_path(cfg, key))
+        elif key == "sensitivity" and op.startswith("=") and op[1:] in SENSITIVITY:
+            factor = SENSITIVITY[op[1:]]
+            cfg["posture"]["sensitivity"] = op[1:]
+            for name in SENSITIVITY_KEYS:
+                cfg["posture"][name] = DEFAULT_CONFIG["posture"][name] * factor
+        elif key == "camera" and op.startswith("="):
+            cam = cfg["camera"]
+            before = (cam["auto_select"], cam["index"])
+            if op[1:] == "auto":
+                cam["auto_select"] = True
+            elif op[1:].isdigit() and int(op[1:]) in self.cameras:
+                cam["auto_select"], cam["index"] = False, int(op[1:])
+            if (cam["auto_select"], cam["index"]) != before:
+                self.switch_requested = True
+        else:
+            return
+        self.persist()
 
     def hide_window(self) -> None:
         if self.menubar_alive():
@@ -2865,7 +2678,14 @@ class App:
             self.start_calibration()
         elif name == "history":
             self.window_visible = True
-            self.show_history = not self.show_history
+            self.toggle_tab("history")
+        elif name == "open_tab" and cmd.get("tab") in ("dashboard", "history", "settings"):
+            self.window_visible = True
+            self.tab = cmd["tab"]
+        elif name == "how_to_sit":
+            self.window_visible = True
+            self.tab = "dashboard"
+            self.demo_until = time.monotonic() + 20
         elif name == "toggle_window":
             self.window_visible = not self.window_visible
         elif name == "pause":
@@ -2894,9 +2714,9 @@ class App:
             self.switch_requested = True
         elif name == "login":
             set_login(not login_enabled())
-        elif name == "settings" and self.settings:
-            section = str(cmd.get("section", ""))
-            open_url(self.settings.url + (f"#{section}" if section.isalnum() else ""))
+        elif name == "settings":
+            self.window_visible = True
+            self.tab = "settings"
         elif name == "weekly":
             self.send_weekly(force=True)
 
@@ -2912,7 +2732,12 @@ class App:
         elif ch == "p":
             self.toggle_pause()
         elif ch == "h":
-            self.show_history = not self.show_history
+            self.toggle_tab("history")
+        elif ch == ",":
+            self.toggle_tab("settings")
+        elif key == 9:
+            order = ["dashboard", "history", "settings"]
+            self.tab = order[(order.index(self.tab) + 1) % 3]
         elif ch == "m":
             self.toggle_mute()
         elif ch == "g":
@@ -3033,7 +2858,7 @@ class App:
             "window_visible": self.window_visible,
             "login": login_enabled(),
             "login_available": APP_BUNDLE.exists(),
-            "settings": bool(self.settings),
+            "settings": True,
             "week_summary": self.history.week_summary(),
             "show_pct": bool(self.config["menubar"]["show_pct"]),
         })
@@ -3106,12 +2931,14 @@ class App:
             pause_until=self.pause_until,
             eye_left=None if self.eye_until is None else max(0.0, self.eye_until - now),
             eye_total=float(alerts["eye_break_s"]),
-            show_history=self.show_history,
+            tab=self.tab,
             show_help=self.show_help,
             baseline_ear_y=baseline.get("ear_y"),
             chime_next_s=self.session.next_slouch_chime(now),
             pulse=bool(alerts["border_pulse"]),
             away_reset_s=float(alerts["away_reset_s"]),
+            settings_rows=self.settings_rows() if self.tab == "settings" else [],
+            demo=self.demo_until is not None and now < self.demo_until,
         )
 
     def run(self, index: int) -> str:
@@ -3257,8 +3084,6 @@ class App:
         self.history.save(force=True)
         self.pose.close()
         self.close_window()
-        if self.settings:
-            self.settings.close()
         if self.menubar_alive():
             self.menubar.terminate()
         STATE_PATH.unlink(missing_ok=True)

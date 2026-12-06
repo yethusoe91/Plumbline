@@ -89,7 +89,7 @@ class PlumblineMenu(rumps.App):
         self.pause_tomorrow_item = rumps.MenuItem("Pause until tomorrow", callback=lambda _: send("pause", until="tomorrow"))
         self.resume_item = rumps.MenuItem("Resume now", callback=lambda _: send("resume"))
         self.mute_item = rumps.MenuItem("Mute chimes", callback=lambda _: send("mute"))
-        self.sit_item = rumps.MenuItem("How to sit\u2026", callback=lambda _: send("settings", section="sit"))
+        self.sit_item = rumps.MenuItem("How to sit\u2026", callback=lambda _: send("how_to_sit"))
         self.settings_item = rumps.MenuItem("Settings\u2026", callback=lambda _: send("settings"), key=",")
         self.quit_item = rumps.MenuItem("Quit Plumbline", callback=self.quit, key="q")
         for item in (self.status_item, self.detail_item, self.today_item, self.sitting_item):
@@ -203,7 +203,7 @@ class PlumblineMenu(rumps.App):
         hide(self.calibrate_item, paused or status in ("waiting", "nocam"))
         self.mute_item.state = int(bool(state.get("muted")))
         self.settings_item.set_callback((lambda _: send("settings")) if state.get("settings") else None)
-        self.sit_item.set_callback((lambda _: send("settings", section="sit")) if state.get("settings") else None)
+        self.sit_item.set_callback((lambda _: send("how_to_sit")) if state.get("settings") else None)
 
 
 def main() -> None:
