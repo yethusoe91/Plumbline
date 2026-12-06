@@ -1256,6 +1256,26 @@ class Hud:
         self.ox = (width - self.W * self.s) / 2
         self.oy = (height - self.H * self.s) / 2
         self._masks: dict = {}
+        self.buttons: list[tuple[float, float, float, float, str]] = []
+        self.hover: Optional[tuple[float, float]] = None
+
+    def to_design(self, px: int, py: int) -> tuple[float, float]:
+        return (px - self.ox) / self.s, (py - self.oy) / self.s
+
+    def button_at(self, px: int, py: int) -> Optional[str]:
+        x, y = self.to_design(px, py)
+        for x0, y0, x1, y1, action in self.buttons:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return action
+        return None
+
+    def button(self, canvas, x0, y0, x1, y1, label: str, key: str, action: str) -> None:
+        hovered = self.hover is not None and x0 <= self.hover[0] <= x1 and y0 <= self.hover[1] <= y1
+        self.box(canvas, x0, y0, x1, y1, 10, C_TRACK if hovered else C_TILE)
+        self.text(canvas, label, x0 + 14, (y0 + y1) / 2 + 5, 14, C_TEXT if hovered else C_SOFT, 2)
+        if key:
+            self.text(canvas, key, x1 - 14, (y0 + y1) / 2 + 5, 13, C_DIM, 2, align="right")
+        self.buttons.append((x0, y0, x1, y1, action))
 
     def X(self, v: float) -> int:
         return int(round(self.ox + v * self.s))
@@ -1526,6 +1546,13 @@ class Hud:
         fill = (x1 - 28 - x0) * min(1.0, ratio)
         if fill > 3:
             self.box(canvas, x0 + 14, 306, x0 + 14 + fill, 312, 3, sit_color)
+        mid = (x0 + x1) / 2
+        mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
+        self.button(canvas, x0, 340, mid - 5, 386, "Calibrate", "C", "calibrate")
+        self.button(canvas, mid + 5, 340, x1, 386, "Pause", "P", "pause")
+        self.button(canvas, x0, 394, mid - 5, 440, "History", "H", "history")
+        self.button(canvas, mid + 5, 394, x1, 440, mute_label, "M", "mute")
+        self.button(canvas, x0, 448, x1, 494, "Hide window", "", "hide")
         self.footer(canvas, st, x0 + 2, x1, C_DIM)
 
     def panel_slouch(self, canvas, st: HudState) -> None:
@@ -1594,17 +1621,15 @@ class Hud:
         mid = (x0 + x1) / 2
         self.tile(canvas, x0, 124, mid - 5, 208, "BREAKS", str(int(st.today.get("breaks", 0))))
         self.tile(canvas, mid + 5, 124, x1, 208, "BEST STREAK", fmt_duration(st.today.get("best_streak_s", 0)))
-        for i, (label, key) in enumerate((("Resume now", "P"), ("History", "H"))):
-            top = self.VY1 - 92 + i * 48
-            self.box(canvas, x0, top, x1, top + 40, 10, C_TILE)
-            self.text(canvas, label, x0 + 12, top + 25, 13, C_SOFT, 1)
-            self.text(canvas, key, x1 - 12, top + 25, 13, C_TEXT, 2, align="right")
+        for i, (label, key, action) in enumerate((("Resume now", "P", "pause"), ("History", "H", "history"), ("Hide window", "", "hide"))):
+            top = self.VY1 - 140 + i * 48
+            self.button(canvas, x0, top, x1, top + 40, label, key, action)
 
     def history_view(self, canvas, st: HudState) -> None:
         x0, x1 = self.VX0, self.VX1
         self.box(canvas, x0, self.VY0, x1, self.VY1, 14, C_TILE)
         self.text(canvas, "Good posture, last 7 days", x0 + 22, 60, 26, C_TEXT, 3)
-        self.text(canvas, "H to close", x1 - 22, 60, 12, C_DIM, 1, align="right")
+        self.button(canvas, x1 - 132, 36, x1 - 16, 72, "Close", "H", "history")
         lx = x0 + 22
         for color, label in ((C_GOOD, "80%+ good"), (C_CHECK, "60-79%"), (C_BAD, "under 60%")):
             self.box(canvas, lx, 77, lx + 10, 87, 2, color)
@@ -1683,6 +1708,7 @@ class Hud:
 
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.full((self.h, self.w, 3), C_BG, dtype=np.uint8)
+        self.buttons = []
         if st.show_history:
             mode = "history"
         elif st.paused:
@@ -2132,6 +2158,7 @@ class App:
         self._nswindow = None
         self.render_scale = 1
         self._last_scale_check = 0.0
+        self.clicks: list[str] = []
         self.shown_reason: dict = {}
 
     @property
@@ -2172,6 +2199,33 @@ class App:
         if not self.menubar_alive() and self._menubar_restarts < 3:
             self._menubar_restarts += 1
             self.start_menubar()
+
+    def on_mouse(self, event: int, x: int, y: int, flags: int, param) -> None:
+        if event == cv2.EVENT_MOUSEMOVE:
+            self.hud.hover = self.hud.to_design(x, y)
+        elif event == cv2.EVENT_LBUTTONUP:
+            action = self.hud.button_at(x, y)
+            if action:
+                self.clicks.append(action)
+
+    def handle_click(self, action: str) -> None:
+        if action == "calibrate":
+            self.start_calibration()
+        elif action == "pause":
+            self.toggle_pause()
+        elif action == "history":
+            self.show_history = not self.show_history
+        elif action == "mute":
+            self.toggle_mute()
+        elif action == "hide":
+            self.hide_window()
+
+    def hide_window(self) -> None:
+        if self.menubar_alive():
+            self.window_visible = False
+            return
+        if self._nswindow is not None:
+            self._nswindow.miniaturize_(None)
 
     def style_window(self) -> None:
         self._styled = True
@@ -2272,6 +2326,7 @@ class App:
                 if disp["auto_fullscreen"]:
                     self.fullscreen = True
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+        cv2.setMouseCallback(WINDOW, self.on_mouse)
         cv2.resizeWindow(WINDOW, disp["width"], disp["height"])
         origin = self.window_origin()
         if origin is not None:
@@ -2764,6 +2819,8 @@ class App:
                 if not self.handle_key(cv2.waitKey(wait_ms)):
                     result = "quit"
                     break
+                while self.clicks:
+                    self.handle_click(self.clicks.pop(0))
                 if self.window_closed():
                     self.window_open = False
                     if self.menubar_alive():
