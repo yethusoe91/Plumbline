@@ -22,6 +22,6 @@ STAGE="build/dmg"
 mkdir -p "$STAGE"
 cp -R dist/Plumbline.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname Plumbline -srcfolder "$STAGE" -ov -format UDZO "dist/Plumbline-$VERSION-mac-$(uname -m).dmg"
+hdiutil create -quiet -volname Plumbline -srcfolder "$STAGE" -ov -format ULMO "dist/Plumbline-$VERSION-mac-$(uname -m).dmg"
 ls -lh dist/*.dmg
 du -sh dist/Plumbline.app
