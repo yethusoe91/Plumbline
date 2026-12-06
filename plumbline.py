@@ -656,6 +656,7 @@ FRAME_MARGIN = 0.02
 EDGE_TIP = "Shoulders near the edge. Tilt the screen down a little."
 EDGE_Y = 0.92
 LOST_GRACE_S = 2.0
+MIN_SHOULDER_TO_EAR = 1.4
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 
@@ -681,6 +682,10 @@ def framing_problem(lm, view: str, min_vis: float) -> Optional[str]:
     ear_y = sum(lm[i].y for i in ears) / len(ears)
     if (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 <= ear_y:
         return "shoulders"
+    if len(ears) == 2:
+        ear_dx = abs(lm[L_EAR].x - lm[R_EAR].x)
+        if abs(lm[L_SHOULDER].x - lm[R_SHOULDER].x) < MIN_SHOULDER_TO_EAR * ear_dx:
+            return "shoulders"
     return None
 
 

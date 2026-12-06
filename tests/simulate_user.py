@@ -92,6 +92,13 @@ def too_close_pose():
     return lm
 
 
+def squeezed_pose():
+    lm = make_pose()
+    lm[P.L_SHOULDER] = LM(0.53, lm[P.L_SHOULDER].y)
+    lm[P.R_SHOULDER] = LM(0.47, lm[P.R_SHOULDER].y)
+    return lm
+
+
 def edge_pose():
     lm = make_pose()
     for i in (P.L_SHOULDER, P.R_SHOULDER, P.L_EAR, P.R_EAR, P.NOSE):
@@ -108,6 +115,7 @@ POSES = {
     "phone": make_pose(neck=0.12, look=0.22),
     "too_close": too_close_pose(),
     "edge": edge_pose(),
+    "squeezed": squeezed_pose(),
     "away": None,
 }
 
@@ -466,6 +474,9 @@ def build_scenario() -> None:
     at(305.0, lambda: check(SIM.app.calib_until is not None, "calibration waits for you up to 10 s"))
     at(313.0, lambda: check(SIM.app.calib_until is None and "failed" in (SIM.app.toast or ""), "nobody in view for 10 s: calibration fails with a message"))
     at(316.0, pose("upright"))
+    at(318.0, pose("squeezed"))
+    at(321.0, lambda: check(level_now() is None and SIM.app.framing == "shoulders", "shoulders narrower than the head (bad guess): 'Can't see you', not Slouch"))
+    at(322.0, pose("upright"))
     capture("10_eye_break", 1212.0)
     at(1240.0, eye_check)
 
