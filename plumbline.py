@@ -9,6 +9,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -96,7 +97,18 @@ DEFAULT_CONFIG = {
         "streak_toast_min": 20,
     },
     "calibration": {"seconds": 3.0, "baselines": {}},
+    "gopro_screen": {
+        "enabled": True,
+        "host": None,
+        "show_on": "slouch",
+        "on_mode": 3,
+        "off_mode": 0,
+        "min_on_s": 4.0,
+        "restore_on_exit": True,
+    },
 }
+
+GOPRO_FRONT_LCD_SETTING = 154
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -188,6 +200,107 @@ def list_displays() -> list[Display]:
 def find_mini_display(displays: list[Display]) -> Optional[Display]:
     secondary = [d for d in displays if not d.primary]
     return min(secondary, key=lambda d: d.width * d.height) if secondary else None
+
+
+def find_gopro_host() -> Optional[str]:
+    try:
+        out = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"inet (172\.2\d\.1\d\d)\.\d+", out)
+    return f"{match[1]}.51" if match else None
+
+
+class GoProScreen:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self._cond = threading.Condition()
+        self._want: Optional[bool] = None
+        self._applied: Optional[bool] = None
+        self._original: Optional[int] = None
+        self._host: Optional[str] = None
+        self._on_since = 0.0
+        self._stopping = False
+        self._thread: Optional[threading.Thread] = None
+        if cfg["enabled"]:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg["enabled"])
+
+    def toggle(self) -> bool:
+        self.cfg["enabled"] = not self.cfg["enabled"]
+        if self.cfg["enabled"] and self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        if not self.cfg["enabled"]:
+            self.restore()
+        return self.enabled
+
+    def set_wanted(self, on: bool, now: float) -> None:
+        if not self.enabled:
+            return
+        with self._cond:
+            if on == self._want:
+                return
+            if not on and self._want and now - self._on_since < float(self.cfg["min_on_s"]):
+                return
+            self._want = on
+            if on:
+                self._on_since = now
+            self._cond.notify()
+
+    def _request(self, path: str) -> Optional[dict]:
+        if self._host is None:
+            self._host = self.cfg["host"] or find_gopro_host()
+            if self._host is None:
+                return None
+        try:
+            with urllib.request.urlopen(f"http://{self._host}:8080{path}", timeout=2) as resp:
+                body = resp.read()
+            return json.loads(body) if body.strip() else {}
+        except (OSError, ValueError):
+            self._host = None
+            return None
+
+    def _apply(self, mode: int) -> bool:
+        return self._request(f"/gopro/camera/setting?setting={GOPRO_FRONT_LCD_SETTING}&option={mode}") is not None
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._stopping or (self.enabled and self._want is not None and self._want != self._applied), timeout=10)
+                if self._stopping:
+                    return
+                want = self._want
+            if not self.enabled or want is None or want == self._applied:
+                continue
+            if self._original is None:
+                state = self._request("/gopro/camera/state")
+                if state is None:
+                    continue
+                self._original = int(state.get("settings", {}).get(str(GOPRO_FRONT_LCD_SETTING), self.cfg["on_mode"]))
+            mode = self.cfg["on_mode"] if want else self.cfg["off_mode"]
+            if self._apply(int(mode)):
+                self._applied = want
+            else:
+                self._applied = None
+                time.sleep(2)
+
+    def restore(self) -> None:
+        with self._cond:
+            self._want = None
+            self._applied = None
+        if self.cfg["restore_on_exit"] and self._original is not None:
+            self._apply(self._original)
+
+    def close(self) -> None:
+        self.restore()
+        with self._cond:
+            self._stopping = True
+            self._cond.notify()
 
 
 class ScreenLockProbe:
@@ -1153,6 +1266,7 @@ class App:
         self.alerter = Alerter(config["alerts"])
         self.hud = Hud(disp["width"], disp["height"], cam["mirror"], disp["video_fit"])
         self.lock_probe = ScreenLockProbe()
+        self.gopro = GoProScreen(config["gopro_screen"])
         self.fullscreen = bool(disp["fullscreen"])
         self.mini_display: Optional[Display] = None
         self.grabber: Optional[FrameGrabber] = None
@@ -1321,6 +1435,10 @@ class App:
             self.toggle_fullscreen()
         elif ch == "n":
             self.next_camera()
+        elif ch == "g":
+            on = self.gopro.toggle()
+            self.persist()
+            self.show_toast("GoPro front screen: alerts only" if on else "GoPro front screen control off")
         return True
 
     def window_closed(self) -> bool:
@@ -1328,6 +1446,16 @@ class App:
             return cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1
         except cv2.error:
             return True
+
+    def front_screen_wanted(self, now: float, level: Optional[int]) -> bool:
+        if self.session.break_due(now):
+            return True
+        show_on = self.config["gopro_screen"]["show_on"]
+        if show_on == "check":
+            return level in (WARN, BAD)
+        if show_on == "alert":
+            return self.session.slouch_alerting(now)
+        return self.session.slouch_seconds(now) > 0
 
     def camera_gone(self) -> bool:
         cam = self.config["camera"]
@@ -1443,6 +1571,7 @@ class App:
             if not self.paused:
                 self.session.update(now, level)
                 self.run_alerts(now, assessment.reason)
+            self.gopro.set_wanted(not self.paused and self.front_screen_wanted(now, level), now)
             self.history.save()
 
             if self.toast and now > self.toast_until:
@@ -1483,6 +1612,7 @@ class App:
         return result
 
     def shutdown(self) -> None:
+        self.gopro.close()
         self.release_camera()
         self.history.save(force=True)
         self.pose.close()

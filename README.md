@@ -45,6 +45,11 @@ Everything runs on your machine. The only network call is a one-time download of
   - `P` pauses manually.
   - Plumbline pauses automatically while the Mac is locked. The camera is released while paused.
   - A pause or sleep longer than 90 s counts as a break and resets the sitting timer.
+- **GoPro front screen as an alert.** Plumbline turns the HERO9's front screen off while your posture is fine. It switches it on, showing your live view, when you slouch or a stand-up break is due.
+  - Control goes over the USB link through the Open GoPro HTTP API at `172.2x.1yy.51:8080`, found automatically. The webcam stream keeps running.
+  - The screen stays on for at least 4 s so it doesn't flicker.
+  - On quit, the original front-screen setting is restored.
+  - Press `G` to turn the feature on or off.
 - Only one copy runs at a time.
 - Calibration and settings persist in `config.json`.
 - Low CPU:
@@ -62,6 +67,7 @@ Everything runs on your machine. The only network call is a one-time download of
 | `R` | Reset session timers (sitting, slouch, streak). History is kept |
 | `F` | Toggle fullscreen on the display the window is on (saved) |
 | `N` | Switch to the next camera; pins it and turns auto-select off (saved) |
+| `G` | Turn GoPro front-screen alerts on / off (saved) |
 | `Q` / `Esc` | Quit |
 
 ## 1. Setup and run
@@ -234,6 +240,12 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `alerts.eye_break_min` | 20 | Minutes of screen time between eye breaks (0 = off) |
 | `alerts.eye_break_s` | 20 | Eye break banner length |
 | `alerts.streak_toast_min` | 20 | Celebrate each N minutes of good-posture streak (0 = off) |
+| `gopro_screen.enabled` | true | Drive the GoPro front screen from posture |
+| `gopro_screen.host` | auto | Camera address; auto = `<USB subnet>.51` |
+| `gopro_screen.show_on` | `slouch` | `slouch` = as soon as SLOUCH, `alert` = only after the slouch chime delay, `check` = CHECK or SLOUCH |
+| `gopro_screen.on_mode` / `off_mode` | 3 / 0 | Front LCD mode: 0 off, 1 status only, 2 actual view, 3 full screen |
+| `gopro_screen.min_on_s` | 4 | Minimum time the front screen stays on |
+| `gopro_screen.restore_on_exit` | true | Put the original front-screen mode back on quit |
 | `calibration.seconds` | 3 | Calibration sampling time |
 | `calibration.baselines` | {} | Saved baselines per view |
 
