@@ -32,7 +32,7 @@ Everything runs on your machine. The only network call is a one-time download of
 - Status border: **green** good, **yellow** check, **red** slouch. The border pulses once the slouch alert fires.
 - Debounced alerts:
   - A status change must hold for 1.2 s before it shows.
-  - The chime plays only after 10 s of continuous slouching; flickers back to good under 2 s don't reset the timer.
+  - The chime plays only after 20 s of continuous slouching (10 s when looking at a phone); flickers back to good under 2 s don't reset the timer.
   - The chime repeats at most every 60 s.
 - Stand-up reminder after 45 min of continuous sitting: flashing banner, chime and desktop notification. The sitting timer resets after you leave the frame for 90 s.
 - **Coaching tips** name the fix, not only the problem: "Chin back, lift your head", "Sit back - too close to screen", "Level shoulders - left is low", "Straighten head - tilting right".
@@ -54,11 +54,12 @@ Everything runs on your machine. The only network call is a one-time download of
 - **Menu-bar item (macOS).** A plumb-bob icon in the menu bar shows your status in color. While you slouch, the bob fills up with red like a gauge; it is full when the chime plays. No text by default.
   - The menu keeps daily actions only: show / hide the mini screen, calibrate, history, pause for 30 min or until tomorrow (or resume), mute, **How to sit…** (plays the coach on the dashboard), **Settings…** (opens the Settings tab) and quit.
   - Closing the mini-screen window keeps Plumbline running in the menu bar. Choose **Show mini screen** to bring it back.
-- **Mini app tabs.** The mini screen has three tabs: **Dashboard** (status and tip, a small camera view with the posture lines, Today / Good streak / Sitting, last 7 days, most common issue, last 24 h, an **Up next** card with stand-up / eye-break / chime state, and the coach card when posture is wrong), **History** (7-day chart) and **Settings**. Click a tab, or press `Tab`, `H` or `,`.
+- **Mini app tabs.** The mini screen has three tabs: **Dashboard** (status and tip, a small camera view with the posture lines, Today / Good streak / Sitting, last 7 days, most common issue, last 24 h, an **Up next** card with stand-up / eye-break / chime state, and the coach card when posture is wrong), **History** (7-day chart), **Settings** and **Info** (how it works and privacy). Click a tab, or press `Tab`, `H`, `,` or `I`.
 - **Settings tab.** Change chime delay, repeat, stand-up and eye-break times, sound, mute during calls, quiet hours, sensitivity (Low / Normal / High), camera (Auto / HERO9 / FaceTime), GoPro alerts, start at login, % in the menu bar and the weekly summary. Changes apply at once and are saved to `config.json`. No browser, no web server.
 - **Alert sound.** Pick **Bubbles** (soft boops, default), **Music box** or **Classic** in Settings; picking one plays a preview.
 - **Moved? Recalibrate.** If your shoulders shift sideways or up/down, or you sit much farther back, for 15 s, or you stay Check/Slouch for 3 min, the dashboard asks "Looks like you moved. Recalibrate?" and the Calibrate button turns blue. It never recalibrates by itself. The status card shows when you last calibrated.
 - **Video calls.** macOS usually shares the camera, so monitoring continues during a call with chimes muted. If the call app takes the camera, the dashboard shows **On a call** and resumes by itself afterwards.
+- **Looking down at a phone.** When your nose drops well below your ears (head pitched down), the tip becomes "Lift your phone to eye level" and the chime comes after half the delay, because your eyes are not on the screen. Needs a calibration made with this version.
 - **GoPro front-screen alerts** run only while the GoPro is the active camera.
 - **Quiet chimes.**
   - Chimes are muted automatically while any app uses the microphone (Zoom, Meet, FaceTime calls).
@@ -83,6 +84,7 @@ Everything runs on your machine. The only network call is a one-time download of
 | `P` | Pause / resume. The camera is released while paused |
 | `H` | History tab (press again for the dashboard) |
 | `,` | Settings tab |
+| `I` | Info tab (how it works, privacy) |
 | `Tab` | Next tab |
 | `R` | Reset session timers (sitting, slouch, streak). History is kept |
 | `F` | Toggle fullscreen on the display the window is on (saved) |
@@ -248,7 +250,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `posture.shoulder_tilt_warn/bad` | 4 / 8 | Degrees |
 | `posture.head_roll_warn/bad` | 9 / 16 | Degrees |
 | `posture.side_angle_warn/bad` | 8 / 15 | Degrees beyond the baseline (side view) |
-| `alerts.slouch_alert_s` | 10 | Continuous slouch time before the chime |
+| `alerts.slouch_alert_s` | 20 | Continuous slouch time before the chime |
 | `alerts.slouch_grace_s` | 2 | Brief non-slouch time that doesn't reset the slouch timer |
 | `alerts.repeat_s` | 60 | Minimum gap between slouch chimes |
 | `alerts.muted` | false | Mute chimes |

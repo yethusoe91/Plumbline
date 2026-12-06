@@ -78,6 +78,8 @@ DEFAULT_CONFIG = {
         "view": "front",
         "status_hold_s": 1.2,
         "sensitivity": "normal",
+        "look_down_warn": 0.08,
+        "look_down_bad": 0.14,
         "neck_drop_warn": 0.10,
         "neck_drop_bad": 0.20,
         "lean_in_warn": 0.10,
@@ -93,7 +95,7 @@ DEFAULT_CONFIG = {
     "alerts": {
         "muted": False,
         "sound": "bubbles",
-        "slouch_alert_s": 10,
+        "slouch_alert_s": 20,
         "slouch_grace_s": 2.0,
         "repeat_s": 60,
         "border_pulse": True,
@@ -607,6 +609,7 @@ class Metrics:
     ear_y: Optional[float] = None
     shoulder_y: Optional[float] = None
     mid_x: Optional[float] = None
+    head_pitch: Optional[float] = None
 
 
 def visibility(lm, i: int) -> float:
@@ -644,7 +647,9 @@ def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[M
     ear_mid = np.mean([point(lm, i, w, h) for i in ears], axis=0)
     shoulder_mid = (ls + rs) / 2
     head_roll = line_angle(point(lm, L_EAR, w, h), point(lm, R_EAR, w, h)) if len(ears) == 2 else None
+    head_pitch = float((point(lm, NOSE, w, h)[1] - ear_mid[1]) / width_px) if visibility(lm, NOSE) >= min_vis else None
     return Metrics(
+        head_pitch=head_pitch,
         neck_ratio=float((shoulder_mid[1] - ear_mid[1]) / width_px),
         shoulder_width=width_px / w,
         shoulder_tilt=line_angle(ls, rs),
@@ -712,6 +717,7 @@ ISSUE_NAMES = {
     "shoulders": "Uneven shoulders",
     "head_tilt": "Head tilted",
     "forward_head": "Head forward",
+    "phone": "Looking down at phone",
 }
 ISSUE_SUB_TIPS = {
     "neck": "Ears over shoulders, then hold for 3 s.",
@@ -719,7 +725,9 @@ ISSUE_SUB_TIPS = {
     "shoulders": "Drop both shoulders and let them relax.",
     "head_tilt": "Look straight ahead at the screen.",
     "forward_head": "Ears over shoulders, then hold for 3 s.",
+    "phone": "Hold it up, or put it down for a minute.",
 }
+PHONE_ALERT_FACTOR = 0.5
 
 
 def side_word(delta: float) -> str:
@@ -742,6 +750,9 @@ def assess(m: Metrics, baseline: Optional[dict], p: dict, view: str) -> Assessme
         delta = m.side_angle - base.get("side_angle", p["side_angle_default"])
         checks.append(("Chin back - ears over shoulders", "Head fwd", f"{delta:+.0f}{DEG}", grade(delta, p["side_angle_warn"], p["side_angle_bad"]), "forward_head"))
     else:
+        if base.get("head_pitch") is not None and m.head_pitch is not None:
+            down = m.head_pitch - base["head_pitch"]
+            checks.append(("Lift your phone to eye level", "Looking down", f"{down * 100:+.0f}", grade(down, p["look_down_warn"], p["look_down_bad"]), "phone"))
         if base.get("neck_ratio") and m.neck_ratio is not None:
             drop = 1 - m.neck_ratio / base["neck_ratio"]
             neck_change = -drop * 100
@@ -919,6 +930,7 @@ class Session:
         self.last_seen: Optional[float] = None
         self.slouch_start: Optional[float] = None
         self._last_bad: Optional[float] = None
+        self.bad_issue: Optional[str] = None
         self._last_slouch_alert: Optional[float] = None
         self._last_break_alert: Optional[float] = None
         self.streak_start: Optional[float] = None
@@ -967,6 +979,7 @@ class Session:
             self.history.record_max("best_streak_s", now - self.streak_start)
         if level == BAD:
             self._last_bad = now
+            self.bad_issue = issue
             if self.slouch_start is None:
                 self.slouch_start = now
 
@@ -979,8 +992,12 @@ class Session:
     def sitting_seconds(self, now: float) -> float:
         return 0.0 if self.sit_start is None else now - self.sit_start
 
+    def alert_after(self) -> float:
+        base = float(self.cfg["slouch_alert_s"])
+        return base * PHONE_ALERT_FACTOR if self.bad_issue == "phone" else base
+
     def slouch_alerting(self, now: float) -> bool:
-        return self.slouch_seconds(now) >= self.cfg["slouch_alert_s"]
+        return self.slouch_start is not None and self.slouch_seconds(now) >= self.alert_after()
 
     def break_due(self, now: float) -> bool:
         return self.sitting_seconds(now) >= self.cfg["break_after_min"] * 60
@@ -1238,6 +1255,7 @@ KEY_HELP = [
     ("P", "Pause / resume"),
     ("H", "History tab"),
     (",", "Settings tab"),
+    ("I", "Info: how it works, privacy"),
     ("N", "Next camera"),
     ("G", "GoPro front-screen alerts"),
     ("F", "Fullscreen"),
@@ -1373,6 +1391,7 @@ class Hud:
         "lean": ("HOW TO FIX", "Sit back", "Back against the chair."),
         "shoulders": ("HOW TO FIX", "Level your shoulders", "Drop the high side, relax."),
         "head_tilt": ("HOW TO FIX", "Straighten your head", "Eyes level with the screen."),
+        "phone": ("LOOKING DOWN", "Lift your phone up", "Eye level, chin back."),
     }
 
     @staticmethod
@@ -1447,6 +1466,7 @@ class Hud:
             "lean": (24, (0, 0), 4),
             "neck": (8, (14, 6), 18),
             "forward_head": (8, (14, 6), 18),
+            "phone": (10, (8, 10), 38),
         }.get(issue, (17, (10, 4), 14))
         k = 1.0 - b
         neck_base = (120, 104)
@@ -1461,8 +1481,16 @@ class Hud:
 
         shoulder = body_pt((118, 108))
         cv2.line(canvas, P(hip), P(body_pt((118, 106))), body, lw(18), cv2.LINE_AA)
-        arm = [body_pt((120, 112)), body_pt((134, 152)), (236, 148) if b > 0.5 else body_pt((236, 148))]
+        if issue == "phone":
+            hand = self.mix(body_pt((176, 150)), (178, 84), b)
+            arm = [body_pt((120, 112)), self.mix(body_pt((140, 156)), (140, 120), b), hand]
+        else:
+            arm = [body_pt((120, 112)), body_pt((134, 152)), (236, 148) if b > 0.5 else body_pt((236, 148))]
         cv2.polylines(canvas, [np.array([P(p) for p in arm])], False, body, lw(12), cv2.LINE_AA)
+        if issue == "phone":
+            angle = 70 * b + 10
+            corners = [self.rotate((hand[0] + dx, hand[1] + dy), hand, -angle) for dx, dy in ((-3, -14), (5, -14), (5, 14), (-3, 14))]
+            cv2.fillPoly(canvas, [np.array([P(c) for c in corners])], C_EYE, cv2.LINE_AA)
         cv2.line(canvas, P(body_pt((119, 104), True)), P(body_pt((121, 92), True)), body, lw(12), cv2.LINE_AA)
         head = body_pt((122, 74), True)
         cv2.circle(canvas, P(head), lw(19), body, -1, cv2.LINE_AA)
@@ -1779,10 +1807,12 @@ class Hud:
     def help_overlay(self, canvas) -> None:
         self.shade(canvas, 0, 0, self.W, self.H, 0, C_BG, 0.9)
         self.text(canvas, "Keys", 60, 90, 30, C_TEXT, 3)
+        per_col = math.ceil(len(KEY_HELP) / 2)
+        step = min(64.0, 360.0 / per_col)
         for i, (key, desc) in enumerate(KEY_HELP):
-            col, row = i // 5, i % 5
+            col, row = i // per_col, i % per_col
             x = 60 + col * 470
-            y = 150 + row * 64
+            y = 150 + row * step
             self.box(canvas, x, y - 30, x + 44, y + 10, 8, C_TILE)
             self.text(canvas, key, x + 22, y - 2, 18, C_TEXT, 3, align="center")
             self.text(canvas, desc, x + 62, y - 2, 18, C_SOFT, 1)
@@ -1812,7 +1842,7 @@ class Hud:
 
     def tabs(self, canvas, st: HudState) -> None:
         x = 20.0
-        for key, label in (("dashboard", "Dashboard"), ("history", "History"), ("settings", "Settings")):
+        for key, label in (("dashboard", "Dashboard"), ("history", "History"), ("settings", "Settings"), ("info", "Info")):
             w = self.text_w(label, 14, 2) / self.s + 32
             active = st.tab == key
             hovered = self._hovered(x, 20, x + w, 54)
@@ -2117,6 +2147,64 @@ class Hud:
                     ox = bx0 - 4
             ys[col] = y + h + 6
 
+    INFO_STEPS = (
+        ("Camera", "15 frames a second, shrunk to 640 px.", "Kept in memory only, then dropped."),
+        ("Find you", "MediaPipe Pose runs on this Mac and", "finds 5 points: nose, ears, shoulders."),
+        ("Compare", "Head height, distance, shoulder level,", "head tilt, looking down vs. calibration."),
+        ("Decide", "A change must hold 1.2 s to show. The chime", "waits for your delay (half when on phone)."),
+    )
+    INFO_PRIVACY = (
+        ("Video stays on this Mac", "Never uploaded. Never saved to disk."),
+        ("No account, no tracking", "No analytics, no ads, no cloud."),
+        ("Internet: once", "Pose model download from Google. GoPro talks over the USB cable."),
+        ("Saved: numbers only", "config.json: settings, calibration. history.json: minutes per day."),
+        ("Camera off when paused", "Pause or screen lock releases the camera."),
+    )
+
+    def info_figure(self, canvas, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 12, C_TILE)
+        self.text(canvas, "WHAT IT LOOKS AT", x0 + 14, y0 + 22, 11, C_DIM, 2)
+        cx, cy = x0 + 96, y0 + 96
+        cv2.ellipse(canvas, (self.X(cx), self.Y(cy - 28)), (self.L(26), self.L(32)), 0, 0, 360, C_TRACK, -1, cv2.LINE_AA)
+        body = np.array([(cx - 70, y1 - 10), (cx - 60, cy + 22), (cx - 46, cy + 12), (cx + 46, cy + 12), (cx + 60, cy + 22), (cx + 70, y1 - 10)])
+        cv2.fillPoly(canvas, [np.array([(self.X(px), self.Y(py)) for px, py in body])], C_TRACK, cv2.LINE_AA)
+        pts = {"nose": (cx, cy - 22), "le": (cx - 26, cy - 30), "re": (cx + 26, cy - 30), "ls": (cx - 46, cy + 14), "rs": (cx + 46, cy + 14)}
+        for a, b in (("le", "re"), ("le", "ls"), ("re", "rs"), ("ls", "rs")):
+            cv2.line(canvas, (self.X(pts[a][0]), self.Y(pts[a][1])), (self.X(pts[b][0]), self.Y(pts[b][1])), C_GOOD, self.L(2), cv2.LINE_AA)
+        for p in pts.values():
+            cv2.circle(canvas, (self.X(p[0]), self.Y(p[1])), self.L(4.5), C_INK, -1, cv2.LINE_AA)
+            cv2.circle(canvas, (self.X(p[0]), self.Y(p[1])), self.L(4.5), C_GOOD, self.L(2), cv2.LINE_AA)
+        tx = x0 + 200
+        self.text(canvas, "Only 5 points.", tx, y0 + 64, 15, C_TEXT, 3)
+        self.text(canvas, "No face recognition,", tx, y0 + 88, 12, C_SOFT, 1)
+        self.text(canvas, "no identity, no photos.", tx, y0 + 106, 12, C_SOFT, 1)
+        self.text(canvas, "The green camera light shows", tx, y0 + 132, 11, C_DIM, 1)
+        self.text(canvas, "when the camera is on.", tx, y0 + 148, 11, C_DIM, 1)
+
+    def info_view(self, canvas, st: HudState) -> None:
+        x0, x1 = 20.0, 504.0
+        self.text(canvas, "HOW IT WORKS", x0 + 4, 88, 11, C_DIM, 2)
+        y = 98.0
+        for i, (title, line1, line2) in enumerate(self.INFO_STEPS):
+            self.box(canvas, x0, y, x1, y + 112, 12, C_TILE)
+            cv2.circle(canvas, (self.X(x0 + 34), self.Y(y + 34)), self.L(16), C_TRACK, -1, cv2.LINE_AA)
+            self.text(canvas, str(i + 1), x0 + 34, y + 40, 15, C_TEXT, 3, align="center")
+            self.text(canvas, title, x0 + 62, y + 40, 17, C_TEXT, 3)
+            self.text(canvas, line1, x0 + 62, y + 70, 13, C_SOFT, 1, max_w=x1 - x0 - 76)
+            self.text(canvas, line2, x0 + 62, y + 92, 13, C_SOFT, 1, max_w=x1 - x0 - 76)
+            y += 120
+        rx0, rx1 = 520.0, 1004.0
+        self.text(canvas, "PRIVACY", rx0 + 4, 88, 11, C_DIM, 2)
+        self.info_figure(canvas, rx0, 98, rx1, 266)
+        y = 274.0
+        for title, line in self.INFO_PRIVACY:
+            self.box(canvas, rx0, y, rx1, y + 56, 10, C_TILE)
+            cv2.circle(canvas, (self.X(rx0 + 26), self.Y(y + 28)), self.L(11), C_GOOD, -1, cv2.LINE_AA)
+            self.glyph(canvas, "check", rx0 + 26, y + 28, 11, C_INK)
+            self.text(canvas, title, rx0 + 48, y + 24, 14, C_TEXT, 3, max_w=rx1 - rx0 - 62)
+            self.text(canvas, line, rx0 + 48, y + 44, 11, C_DIM, 1, max_w=rx1 - rx0 - 62)
+            y += 62
+
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.empty((self.h, self.w, 3), dtype=np.uint8)
         canvas[:] = C_BG
@@ -2163,6 +2251,8 @@ class Hud:
                 self.history_view(canvas, st)
         elif st.tab == "settings":
             self.settings_view(canvas, st)
+        elif st.tab == "info":
+            self.info_view(canvas, st)
         else:
             self.dashboard(canvas, frame, landmarks, st, mode, min_vis)
 
@@ -2382,6 +2472,7 @@ SENSITIVITY = {"low": 1.4, "normal": 1.0, "high": 0.7}
 SENSITIVITY_KEYS = (
     "neck_drop_warn", "neck_drop_bad", "lean_in_warn", "lean_in_bad",
     "shoulder_tilt_warn", "shoulder_tilt_bad", "head_roll_warn", "head_roll_bad",
+    "look_down_warn", "look_down_bad",
     "side_angle_warn", "side_angle_bad",
 )
 STEPPERS = {
@@ -2846,7 +2937,7 @@ class App:
         elif name == "history":
             self.window_visible = True
             self.toggle_tab("history")
-        elif name == "open_tab" and cmd.get("tab") in ("dashboard", "history", "settings"):
+        elif name == "open_tab" and cmd.get("tab") in ("dashboard", "history", "settings", "info"):
             self.window_visible = True
             self.tab = cmd["tab"]
         elif name == "how_to_sit":
@@ -2902,9 +2993,11 @@ class App:
             self.toggle_tab("history")
         elif ch == ",":
             self.toggle_tab("settings")
+        elif ch == "i":
+            self.toggle_tab("info")
         elif key == 9:
-            order = ["dashboard", "history", "settings"]
-            self.tab = order[(order.index(self.tab) + 1) % 3]
+            order = ["dashboard", "history", "settings", "info"]
+            self.tab = order[(order.index(self.tab) + 1) % len(order)]
         elif ch == "m":
             self.toggle_mute()
         elif ch == "g":
@@ -3019,7 +3112,7 @@ class App:
             "sit_s": self.session.sitting_seconds(now),
             "break_s": self.config["alerts"]["break_after_min"] * 60,
             "slouch_s": self.session.slouch_seconds(now),
-            "slouch_alert_s": float(self.config["alerts"]["slouch_alert_s"]),
+            "slouch_alert_s": self.session.alert_after(),
             "muted": self.alerter.muted,
             "silence": self.alerter.silence_reason(),
             "gopro_screen": self.gopro.enabled,

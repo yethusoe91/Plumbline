@@ -65,7 +65,7 @@ class LM:
         self.x, self.y, self.visibility = x, y, 0.99
 
 
-def make_pose(neck: float = 0.0, lean: float = 0.0, tilt: float = 0.0, roll: float = 0.0):
+def make_pose(neck: float = 0.0, lean: float = 0.0, tilt: float = 0.0, roll: float = 0.0, look: float = 0.0):
     W, H = 1920, 1080
     width = 0.32 * W * (1 + lean)
     cx, sy = 960.0, 0.62 * H
@@ -79,6 +79,7 @@ def make_pose(neck: float = 0.0, lean: float = 0.0, tilt: float = 0.0, roll: flo
     lm[P.R_SHOULDER] = LM((cx - width / 2) / W, (sy - dy) / H)
     lm[P.L_EAR] = LM((cx + ear_dx) / W, (ear_y + er) / H)
     lm[P.R_EAR] = LM((cx - ear_dx) / W, (ear_y - er) / H)
+    lm[P.NOSE] = LM(cx / W, (ear_y + (0.03 + look) * width) / H)
     return lm
 
 
@@ -88,6 +89,7 @@ POSES = {
     "tilt": make_pose(tilt=6),
     "lean": make_pose(lean=0.15),
     "roll": make_pose(roll=12),
+    "phone": make_pose(neck=0.12, look=0.22),
     "away": None,
 }
 
@@ -386,6 +388,13 @@ def build_scenario() -> None:
         check(SIM.app.history.today().get("eye_breaks", 0) >= 1, "20-20-20 eye break triggered after 20 min at the screen")
         check(SIM.chimes("eye") >= 1, "eye-break chime played")
 
+    at(220.0, pose("phone"))
+    at(223.0, lambda: check(level_now() == P.BAD and SIM.app.assessment.issue == "phone", "looking down at a phone is detected as 'phone'"))
+    capture("09b_phone", 224.0)
+    at(224.0, lambda: check(SIM.app.hud.coach_issue == "phone", "phone shows the lift-your-phone coach"))
+    at(228.5, lambda: check(SIM.chimes("slouch", 220, 228.5) == 1, "phone chime comes after half the delay (5 s of 10)"))
+    at(229.0, pose("upright"))
+    at(232.0, lambda: check(SIM.app.history.top_issue(1) is not None, "issues still tracked after phone use"))
     capture("10_eye_break", 1212.0)
     at(1240.0, eye_check)
 
@@ -443,6 +452,10 @@ def build_scenario() -> None:
     at(t + 27, lambda: check(SIM.app.paused is None, "clicking Resume resumes"))
 
     capture("18_settings", t + 31)
+    at(t + 28.2, key("i"))
+    capture("18a_info", t + 28.4)
+    at(t + 28.5, lambda: check(SIM.app.tab == "info", "I opens the Info tab"))
+    at(t + 28.7, key("i"))
     at(t + 29, click_action("tab:settings"))
     at(t + 30, lambda: check(SIM.app.tab == "settings", "clicking the Settings tab opens settings"))
     at(t + 31.5, click_action("set:alerts.slouch_alert_s:+"))
@@ -542,6 +555,8 @@ def main() -> None:
     patch()
     cfg = copy.deepcopy(P.DEFAULT_CONFIG)
     cfg["calibration"]["baselines"] = {}
+    SIM.check(cfg["alerts"]["slouch_alert_s"] == 20, "default chime delay is 20 s")
+    cfg["alerts"]["slouch_alert_s"] = 10
     cfg["alerts"]["muted"] = False
     cfg["alerts"]["quiet_hours"]["enabled"] = False
     config_path = WORK / "config.json"
