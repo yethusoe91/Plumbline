@@ -59,7 +59,7 @@ class PlumblineMenu(rumps.App):
         self.state: dict = {}
         self.sized = False
         self.shown_title: str | None = None
-        self.show_pct = self.load_prefs().get("show_pct", True)
+        self.show_pct = self.load_prefs().get("show_pct", False)
         self.pct_item = rumps.MenuItem("Show % in menu bar", callback=self.toggle_pct)
         self.pct_item.state = int(self.show_pct)
         self.camera_signature: tuple = ()
