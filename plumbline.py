@@ -257,6 +257,8 @@ class GoProScreen:
         self._configured_host: Optional[str] = None
         self._on_since = 0.0
         self._searched = -GOPRO_SEARCH_S
+        self._gen = 0
+        self._io = threading.Lock()
         self._stopping = False
         self._thread: Optional[threading.Thread] = None
         if cfg["enabled"]:
@@ -325,6 +327,7 @@ class GoProScreen:
                 if self._stopping:
                     return
                 want = self._want
+                gen = self._gen
             if not self.enabled or want is None or want == self._applied:
                 continue
             if self._original is None:
@@ -335,10 +338,14 @@ class GoProScreen:
                 self._original = int(state.get("settings", {}).get(str(GOPRO_FRONT_LCD_SETTING), self.cfg["on_mode"]))
             self._configure()
             mode = self.cfg["on_mode"] if want else self.cfg["off_mode"]
-            if self._apply(int(mode)):
-                self._applied = want
-            else:
-                self._applied = None
+            with self._io:
+                if gen != self._gen or not self.enabled:
+                    continue
+                ok = self._apply(int(mode))
+            with self._cond:
+                if gen == self._gen:
+                    self._applied = want if ok else None
+            if not ok:
                 self._idle(GOPRO_RETRY_S)
 
     def _idle(self, seconds: float) -> None:
@@ -348,11 +355,13 @@ class GoProScreen:
 
     def restore(self) -> None:
         with self._cond:
+            self._gen += 1
             self._want = None
             self._applied = None
             self._cond.notify()
         if self.cfg["restore_on_exit"] and self._original is not None:
-            self._apply(self._original)
+            with self._io:
+                self._apply(self._original)
 
     def close(self) -> None:
         with self._cond:
