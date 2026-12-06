@@ -533,6 +533,7 @@ def build_scenario() -> None:
     at(2900.0, key("p"))
     capture("12_paused", 2905.0)
     at(2905.0, lambda: check(SIM.app.paused == "manual" and SIM.app.grabber is None, "P pauses and releases the camera"))
+    at(2905.2, lambda: check(SIM.app.framing_since is None, "pausing clears the Can't see you timer"))
     at(2906.0, lambda: check(SIM.gopro[-1][1] is False, "GoPro front screen off while paused"))
     at(2910.0, key("p"))
     at(2912.0, lambda: check(SIM.app.paused is None and SIM.app.grabber is not None, "P resumes and reopens the camera"))

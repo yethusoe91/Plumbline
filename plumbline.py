@@ -1873,7 +1873,7 @@ class Hud:
         ax0, ax1, ay0, ay1 = x0 + 24, x1 - 24, y0 + 46, y1 - 80
         if len(xs) >= 2 and len(ys) >= 2:
             bw, bh = max(1.0, max(xs) - min(xs)), max(1.0, max(ys) - min(ys))
-            want = (min((ax1 - ax0) / bw, (ay1 - ay0) / bh), (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+            want = (max(1e-3, min((ax1 - ax0) / bw, (ay1 - ay0) / bh)), (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
             prev = getattr(self, "_fig_view", None)
             if prev is None or abs(want[0] / prev[0] - 1) > 0.6:
                 self._fig_view = want
@@ -3868,6 +3868,8 @@ class App:
                             self.mover.update(metrics, self.baseline, self.level, loop_start)
                     self.metrics_log.write(loop_start, self.level, self.assessment.issue if self.level in (WARN, BAD) else None, self.unreliable(), self.framing, raw_metrics)
                     fps_n += 1
+            if self.paused or not camera_ok:
+                self.framing, self.framing_since = None, None
             if self.paused:
                 self.level, landmarks = None, None
                 last_frame_seen = loop_start
