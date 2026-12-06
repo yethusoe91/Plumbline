@@ -657,6 +657,8 @@ EDGE_TIP = "Shoulders near the edge. Tilt the screen down a little."
 EDGE_Y = 0.92
 LOST_GRACE_S = 2.0
 MIN_SHOULDER_TO_EAR = 1.4
+SHOULDER_JUMP = 0.12
+EAR_STILL = 0.06
 CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 
@@ -693,6 +695,15 @@ def near_edge(lm, view: str) -> bool:
     if lm is None or view == "side":
         return False
     return (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 > EDGE_Y
+
+
+def implausible(m, baseline: Optional[dict]) -> bool:
+    if m is None or not baseline or m.shoulder_y is None or m.ear_y is None:
+        return False
+    sy, ey = baseline.get("shoulder_y"), baseline.get("ear_y")
+    if sy is None or ey is None:
+        return False
+    return m.shoulder_y < sy - SHOULDER_JUMP and abs(m.ear_y - ey) < EAR_STILL
 
 
 def compute_metrics(lm, w: int, h: int, view: str, min_vis: float) -> Optional[Metrics]:
@@ -1325,6 +1336,7 @@ C_CHIP = bgr("1A1E24")
 C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
+CAMERA_TIP_AFTER_S = 10.0
 FIGURE_CAPTION = {
     "neck": "Head lower than your ghost",
     "phone": "Looking down at your phone",
@@ -1415,6 +1427,8 @@ class HudState:
     framing: Optional[str] = None
     edge: bool = False
     camera_view: str = "figure"
+    framing_s: float = 0.0
+    camera_choices: int = 2
     peek: bool = False
     ghost: Optional[dict] = None
     unsure: bool = False
@@ -1432,8 +1446,6 @@ class Hud:
         self.mirror = mirror
         self.fit = fit
         self.tile_mode = ""
-        self.last_figure: Optional[np.ndarray] = None
-        self.last_figure_at = 0.0
         self.s = min(width / self.W, height / self.H)
         self.ox = (width - self.W * self.s) / 2
         self.oy = (height - self.H * self.s) / 2
@@ -1829,8 +1841,16 @@ class Hud:
             sw = g["shoulder_width"] * fw
             add(g["mid_x"] * fw, g["ear_y"] * fh, sw)
             ys.append(g["shoulder_y"] * fh + sw * 0.06)
-        if lm is not None and all(visibility(lm, i) >= min_vis and in_frame(lm, i) for i in (L_SHOULDER, R_SHOULDER)):
-            ears = [i for i in (L_EAR, R_EAR) if visibility(lm, i) >= min_vis and in_frame(lm, i)]
+        hidden = st.level is None and st.framing == "shoulders"
+        ear_ids = [i for i in (L_EAR, R_EAR) if lm is not None and visibility(lm, i) >= min_vis and in_frame(lm, i)]
+        if hidden and len(ear_ids) == 2:
+            ex = (lm[L_EAR].x + lm[R_EAR].x) / 2 * fw
+            ey = (lm[L_EAR].y + lm[R_EAR].y) / 2 * fh
+            er = abs(lm[L_EAR].x - lm[R_EAR].x) * fw * 0.9
+            xs.extend((ex - er, ex + er))
+            ys.extend((ey - er * 1.3, ey + er * 2.5))
+        if not hidden and lm is not None and all(visibility(lm, i) >= min_vis and in_frame(lm, i) for i in (L_SHOULDER, R_SHOULDER)):
+            ears = ear_ids
             if ears:
                 lx, ly = lm[L_SHOULDER].x * fw, lm[L_SHOULDER].y * fh
                 rx, ry = lm[R_SHOULDER].x * fw, lm[R_SHOULDER].y * fh
@@ -1876,8 +1896,26 @@ class Hud:
             self.dashed(canvas, (gh[0], gh[1] + gr_px), (gh[0], gl[1]), ghost_col, thin, self.L(4), self.L(4))
             self.dashed(canvas, gl, gr, ghost_col, thin, self.L(4), self.L(4))
         pts = {}
+        hidden = st.level is None and st.framing == "shoulders"
         if lm is not None:
             pts = {i: to_canvas(lm[i].x, lm[i].y) for i in (L_EAR, R_EAR, L_SHOULDER, R_SHOULDER) if visibility(lm, i) >= min_vis and in_frame(lm, i)}
+        if hidden:
+            pts.pop(L_SHOULDER, None)
+            pts.pop(R_SHOULDER, None)
+            if L_EAR in pts and R_EAR in pts:
+                (ax, ay), (bx2, by2) = pts[L_EAR], pts[R_EAR]
+                hx, hy = (ax + bx2) // 2, (ay + by2) // 2
+                r = max(self.L(10), int(abs(ax - bx2) * 0.9))
+                cv2.circle(canvas, (hx, hy), r, soft(C_SOFT, 0.14), -1, cv2.LINE_AA)
+                cv2.circle(canvas, (hx, hy), r, C_SOFT, self.L(3), cv2.LINE_AA)
+                for e in (pts[L_EAR], pts[R_EAR]):
+                    cv2.circle(canvas, e, self.L(4), C_SOFT, -1, cv2.LINE_AA)
+                tip_y = self.Y(y1 - 82)
+                if tip_y > hy + r + self.L(16):
+                    self.dashed(canvas, (hx, hy + r + self.L(4)), (hx, tip_y), C_SOFT, self.L(3), self.L(5), self.L(5))
+                    cv2.line(canvas, (hx - self.L(9), tip_y - self.L(9)), (hx, tip_y), C_SOFT, self.L(3), cv2.LINE_AA)
+                    cv2.line(canvas, (hx + self.L(9), tip_y - self.L(9)), (hx, tip_y), C_SOFT, self.L(3), cv2.LINE_AA)
+            pts = {}
         ears = [pts[i] for i in (L_EAR, R_EAR) if i in pts]
         bubble = None
         if ears and L_SHOULDER in pts and R_SHOULDER in pts:
@@ -1932,7 +1970,7 @@ class Hud:
         elif not st.calibrated:
             caption = "Calibrate to set your ghost"
         elif not pts or st.level is None:
-            caption = "Shoulders out of view" if st.framing == "shoulders" else "Sit in front of the camera"
+            caption = "Shoulders below the picture" if st.framing == "shoulders" else "Sit in front of the camera"
         elif st.level == GOOD:
             caption = "Lined up with your ghost"
         else:
@@ -2104,14 +2142,18 @@ class Hud:
         dot = C_GOOD if st.camera_ok and not st.paused else C_NEUTRAL
         cam = f"{st.camera_name} {DOT} {'live' if st.camera_ok and not st.paused else 'off'}"
         tw = self.text_w(cam, 12, 2) / self.s
+        choosable = st.camera_choices > 1
+        if not choosable:
+            right += 16
         chip0, chip1 = right - tw - 22, right + 20
-        if st.camera_menu or self._hovered(chip0, 22, chip1, 52):
+        if choosable and (st.camera_menu or self._hovered(chip0, 22, chip1, 52)):
             self.box(canvas, chip0, 22, chip1, 52, 15, C_TRACK if st.camera_menu else C_TILE)
         self.text(canvas, cam, right, 42, 12, C_SOFT, 2, align="right")
         cv2.circle(canvas, (self.X(right - tw - 10), self.Y(37.5)), self.L(4), dot, -1, cv2.LINE_AA)
-        chevron = np.array([(self.X(right + 6), self.Y(35)), (self.X(right + 10), self.Y(40)), (self.X(right + 14), self.Y(35))])
-        cv2.polylines(canvas, [chevron], False, C_SOFT, self.L(1.6), cv2.LINE_AA)
-        self._register(chip0, 22, chip1, 52, "camera_menu")
+        if choosable:
+            chevron = np.array([(self.X(right + 6), self.Y(35)), (self.X(right + 10), self.Y(40)), (self.X(right + 14), self.Y(35))])
+            cv2.polylines(canvas, [chevron], False, C_SOFT, self.L(1.6), cv2.LINE_AA)
+            self._register(chip0, 22, chip1, 52, "camera_menu")
         self.camera_chip = (chip0, chip1)
         if not st.sound_on:
             note = st.sound_note
@@ -2177,8 +2219,9 @@ class Hud:
             sub = "Sit upright, then press Recalibrate. Alerts wait until then."
             sub_color = C_DIM
         elif st.level is None and st.framing == "shoulders":
-            badge, label, color = None, "Can't see you", C_CHECK
+            badge, label, color = None, "Can't see you", C_SOFT
             tip = "Shoulders out of view. Sit back or tilt the screen down."
+            sub, sub_color = "Posture isn't judged until your shoulders are back in view.", C_DIM
         elif st.level is None:
             tip = "Sit in front of the camera"
         elif mode == "slouch":
@@ -2315,8 +2358,6 @@ class Hud:
                 self.place_figure(canvas, frame.shape)
                 to_canvas = self.figure_transform(frame.shape, landmarks, st, min_vis, x0, y0, x1, y1)
                 self.draw_figure(canvas, landmarks, to_canvas, st, min_vis, x0, y0, x1, y1)
-                self.last_figure = canvas[self.Y(y0):self.Y(y1 - 50), self.X(x0):self.X(x1)].copy()
-                self.last_figure_at = time.monotonic()
                 return
             if mode in ("live", "slouch", "eye") and frame is not None:
                 self.tile_mode = "photo"
@@ -2333,6 +2374,26 @@ class Hud:
                     self.text(canvas, "Camera in use" if st.on_call else "No camera", cx, cy + 6, 16, C_DIM, 2, align="center")
         if st.toast:
             self.pill(canvas, st.toast, (x0 + x1) / 2, y1 - 22, 12, C_TEXT, C_BG, alpha=0.85, pad=10)
+
+    def camera_tip_card(self, canvas, st: HudState, x0, y0, x1, y1) -> None:
+        self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
+        self.text(canvas, "CAMERA TIP", x0 + 14, y0 + 22, 11, C_DIM, 2)
+        builtin = "facetime" in st.camera_name.lower() or "built-in" in st.camera_name.lower()
+        title = "Camera sees only your face" if builtin else "Camera can't see your shoulders"
+        self.text(canvas, title, x0 + 14, y0 + 52, 17, C_TEXT, 2, max_w=x1 - x0 - 28)
+        lines = ("Tilt the screen back a little", "Or sit about 60 cm away", "Or use an iPhone or the GoPro")
+        for i, line in enumerate(lines):
+            ly = y0 + 82 + i * 24
+            cv2.circle(canvas, (self.X(x0 + 20), self.Y(ly - 5)), self.L(3), C_SOFT, -1, cv2.LINE_AA)
+            self.text(canvas, line, x0 + 32, ly, 14, C_SOFT, 1, max_w=x1 - x0 - 46)
+        if st.camera_choices < 2:
+            self.text(canvas, "Only this camera is connected.", x0 + 14, y1 - 26, 13, C_DIM, 1, max_w=x1 - x0 - 28)
+            return
+        bx0, by0, bx1, by1 = x0 + 14, y1 - 50, x1 - 14, y1 - 14
+        hovered = self._hovered(bx0, by0, bx1, by1)
+        self.box(canvas, bx0, by0, bx1, by1, 10, C_LINE if hovered else C_TRACK)
+        self.text(canvas, "Switch camera", (bx0 + bx1) / 2, (by0 + by1) / 2 + 5, 14, C_TEXT, 2, align="center")
+        self._register(bx0, by0, bx1, by1, "camera_menu")
 
     def up_next_card(self, canvas, st: HudState, mode: str, x0, y0, x1, y1) -> None:
         self.box(canvas, x0, y0, x1, y1, 14, C_TILE)
@@ -2372,7 +2433,10 @@ class Hud:
         self.strip_card(canvas, st, 20, 462, 650, 580, self.level_color if st.level is not None and mode in ("live", "slouch") else None)
         self.camera_tile(canvas, frame, landmarks, st, mode, min_vis, 660, 64, 1004, 322)
         if not st.demo and self.coach_alpha < 0.99:
-            self.up_next_card(canvas, st, mode, 660, 332, 1004, 520)
+            if st.framing == "shoulders" and st.framing_s >= CAMERA_TIP_AFTER_S and mode == "live":
+                self.camera_tip_card(canvas, st, 660, 332, 1004, 520)
+            else:
+                self.up_next_card(canvas, st, mode, 660, 332, 1004, 520)
         issue = None if st.demo else self.coach_last
         alpha = 1.0 if st.demo else self.coach_alpha
         if alpha > 0.01 and (st.demo or self.coach_last is not None):
@@ -2891,6 +2955,7 @@ class App:
         self.camera_menu_open = False
         self.framing: Optional[str] = None
         self.edge = False
+        self.framing_since: Optional[float] = None
         self.last_metrics_at = 0.0
         self.peek_until = 0.0
         self.metrics_log = MetricsLog(metrics_log)
@@ -2983,7 +3048,7 @@ class App:
         was_open = self.camera_menu_open
         self.camera_menu_open = False
         if action == "camera_menu":
-            self.camera_menu_open = not was_open
+            self.camera_menu_open = not was_open and self.camera_choices() > 1
         elif action.startswith("camsel:"):
             self.apply_setting(f"camera:={action[7:]}")
         elif action == "calibrate":
@@ -3040,7 +3105,10 @@ class App:
             {"col": 1, "kind": "header", "label": "POSTURE"},
             {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
              "options": [(k, k.capitalize(), k == level) for k in ("low", "normal", "high")]},
-            {"col": 1, "kind": "segment", "label": "Camera", "action": "set:camera", "options": camera_options},
+        ]
+        if len(camera_options) > 2:
+            rows.append({"col": 1, "kind": "segment", "label": "Camera", "action": "set:camera", "options": camera_options})
+        rows += [
             {"col": 1, "kind": "segment", "label": "Camera tile", "action": "set:camera_view",
              "options": [(k, k.capitalize(), k == cfg["display"].get("camera_view", "figure")) for k in ("figure", "photo")]},
             {"col": 1, "kind": "header", "label": "SOUND"},
@@ -3463,6 +3531,9 @@ class App:
             rows.append((str(index), camera_label(name) if camera_label(name) == "iPhone" else name, note, not cam["auto_select"] and cam["index"] == index))
         return rows
 
+    def camera_choices(self) -> int:
+        return len(self.camera_menu_rows()) - 1
+
     def current_camera_name(self) -> str:
         return self.cameras.get(self.camera_index, "") if self.camera_index is not None else ""
 
@@ -3567,11 +3638,10 @@ class App:
         if status in ("good", "check", "slouch") and self.baseline is None:
             tip = "Not calibrated - choose Calibrate now"
         cam = self.config["camera"]
-        live_icon, figure_img = self.live_images(status, now)
+        live_icon = self.live_icon(status)
         write_state({
             "ts": time.time(),
             "live_icon": live_icon,
-            "figure_img": figure_img,
             "pid": os.getpid(),
             "status": status,
             "label": labels[status],
@@ -3599,25 +3669,13 @@ class App:
             "show_pct": bool(self.config["menubar"]["show_pct"]),
         })
 
-    def live_images(self, status: str, now: float) -> tuple[Optional[str], Optional[str]]:
-        if status not in ("good", "check", "slouch") or self.unreliable():
-            return None, None
+    def live_icon(self, status: str) -> Optional[str]:
+        if status not in ("good", "check", "slouch") or self.unreliable() or not self.config["menubar"].get("live_icon", True):
+            return None
         self._live_flip ^= 1
-        tag = "ab"[self._live_flip]
-        icon_path = None
-        if self.config["menubar"].get("live_icon", True):
-            swing, drop = posture_swing(self.smoother.state, self.baseline, bool(self.config["camera"]["mirror"]))
-            icon = plumb_icon(COLOR[self.level], swing, drop)
-            target = STATE_PATH.parent / f".menubar_live_{tag}.png"
-            if cv2.imwrite(str(target), icon):
-                icon_path = str(target)
-        figure_path = None
-        shot = self.hud.last_figure
-        if shot is not None and now - self.hud.last_figure_at < 3.0:
-            target = STATE_PATH.parent / f".menubar_figure_{tag}.png"
-            if cv2.imwrite(str(target), shot):
-                figure_path = str(target)
-        return icon_path, figure_path
+        swing, drop = posture_swing(self.smoother.state, self.baseline, bool(self.config["camera"]["mirror"]))
+        target = STATE_PATH.parent / f".menubar_live_{'ab'[self._live_flip]}.png"
+        return str(target) if cv2.imwrite(str(target), plumb_icon(COLOR[self.level], swing, drop)) else None
 
     def wait_for_camera(self) -> Optional[int]:
         cam = self.config["camera"]
@@ -3702,8 +3760,10 @@ class App:
             moved=self.recalibrate_hint() is not None,
             moved_text=self.recalibrate_hint() or "",
             camera_menu=self.camera_menu_rows() if self.camera_menu_open else [],
+            camera_choices=self.camera_choices(),
             framing=self.framing if self.level is None else None,
             edge=self.edge,
+            framing_s=now - self.framing_since if self.framing_since is not None and self.level is None else 0.0,
             camera_view=self.config["display"].get("camera_view", "figure"),
             peek=now < self.peek_until,
             ghost=baseline or None,
@@ -3775,6 +3835,8 @@ class App:
                         landmarks, iw, ih = detection
                         framing = framing_problem(landmarks, self.view, self.min_vis)
                         raw_metrics = compute_metrics(landmarks, iw, ih, self.view, self.min_vis)
+                        if self.calib_until is None and not self.unreliable() and implausible(raw_metrics, self.baseline):
+                            raw_metrics, framing = None, "shoulders"
                     if raw_metrics is not None:
                         self.last_metrics_at = loop_start
                         self.framing = None
@@ -3782,6 +3844,10 @@ class App:
                     elif loop_start - self.last_metrics_at >= LOST_GRACE_S:
                         self.framing = framing
                         self.edge = False
+                    if self.framing != "shoulders":
+                        self.framing_since = None
+                    elif self.framing_since is None:
+                        self.framing_since = loop_start
                     if self.calib_until is not None and raw_metrics is not None:
                         self.calib_samples.append(raw_metrics)
                     holding = raw_metrics is None and loop_start - self.last_metrics_at < LOST_GRACE_S

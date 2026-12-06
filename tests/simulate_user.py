@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
 import sys
@@ -99,6 +100,13 @@ def squeezed_pose():
     return lm
 
 
+def chin_shoulders_pose():
+    lm = make_pose()
+    for i in (P.L_SHOULDER, P.R_SHOULDER):
+        lm[i] = LM(lm[i].x, lm[i].y - 0.18)
+    return lm
+
+
 def edge_pose():
     lm = make_pose()
     for i in (P.L_SHOULDER, P.R_SHOULDER, P.L_EAR, P.R_EAR, P.NOSE):
@@ -116,6 +124,7 @@ POSES = {
     "too_close": too_close_pose(),
     "edge": edge_pose(),
     "squeezed": squeezed_pose(),
+    "chin_shoulders": chin_shoulders_pose(),
     "away": None,
 }
 
@@ -477,6 +486,24 @@ def build_scenario() -> None:
     at(318.0, pose("squeezed"))
     at(321.0, lambda: check(level_now() is None and SIM.app.framing == "shoulders", "shoulders narrower than the head (bad guess): 'Can't see you', not Slouch"))
     at(322.0, pose("upright"))
+
+    def one_camera_check():
+        hud = SIM.app.hud
+        st = SIM.app.build_hud_state(P.time.monotonic(), True)
+        ORIGINAL_RENDER(hud, FRAME, None, dataclasses.replace(st, camera_choices=1), 0.5, P.time.monotonic())
+        alone = hud.button_center("camera_menu")
+        ORIGINAL_RENDER(hud, FRAME, None, dataclasses.replace(st, camera_choices=2), 0.5, P.time.monotonic())
+        check(alone is None and hud.button_center("camera_menu") is not None, "only one camera: no camera menu in the top bar")
+        cams = SIM.app.cameras
+        SIM.app.cameras = {1: "FaceTime HD Camera"}
+        rows = SIM.app.settings_rows()
+        SIM.app.cameras = cams
+        check(not any(r.get("label") == "Camera" for r in rows), "only one camera: no camera picker in Settings")
+
+    at(322.5, one_camera_check)
+    at(324.0, pose("chin_shoulders"))
+    at(327.0, lambda: check(level_now() is None and SIM.app.framing == "shoulders", "shoulders jump up while ears stay (guessed on the chin): 'Can't see you', not Slouch"))
+    at(328.0, pose("upright"))
     capture("10_eye_break", 1212.0)
     at(1240.0, eye_check)
 
@@ -571,7 +598,6 @@ def build_scenario() -> None:
     capture("18c_figure_again", t + 44.9)
     at(t + 36.6, lambda: check(SIM.app.hud.tile_mode == "photo", "V peeks at the real camera"))
     at(t + 45.0, lambda: check(SIM.app.hud.tile_mode == "figure", "photo peek ends by itself after 8 s"))
-    at(t + 45.3, lambda: check(state().get("figure_img") and Path(state()["figure_img"]).exists(), "menu gets a picture of the figure"))
     at(t + 45.4, lambda: check(state().get("live_icon") and Path(state()["live_icon"]).exists(), "menu bar gets the live plumb-line icon"))
 
     def swing_check():
