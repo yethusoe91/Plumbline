@@ -60,6 +60,8 @@ Everything runs on your machine. The only network call is a one-time download of
 - **Moved? Recalibrate.** If your shoulders shift sideways or up/down, or you sit much farther back, for 15 s, or you stay Check/Slouch for 3 min, the dashboard asks "Looks like you moved. Recalibrate?" and the Calibrate button turns blue. It never recalibrates by itself. The status card shows when you last calibrated.
 - **Video calls.** macOS usually shares the camera, so monitoring continues during a call with chimes muted. If the call app takes the camera, the dashboard shows **On a call** and resumes by itself afterwards.
 - **Looking down at a phone.** When your nose drops well below your ears (head pitched down), the tip becomes "Lift your phone to eye level" and the chime comes after half the delay, because your eyes are not on the screen. Needs a calibration made with this version.
+- **iPhone as camera (Continuity Camera).** No GoPro? Mount an iPhone (iOS 16+, same Apple ID, Wi-Fi and Bluetooth on) near the monitor, landscape, at eye height, on a charger. It works with the MacBook lid closed on an external display. **Auto** picks the GoPro first, then the iPhone; the iPhone's "Desk View" camera is never used. Android works through a virtual-webcam app such as DroidCam or Camo.
+- **New camera → recalibrate.** Calibration remembers its camera; on a different camera the dashboard asks "New camera. Recalibrate?".
 - **GoPro front-screen alerts** run only while the GoPro is the active camera.
 - **Quiet chimes.**
   - Chimes are muted automatically while any app uses the microphone (Zoom, Meet, FaceTime calls).
@@ -229,7 +231,7 @@ The file is created on first run. Delete it to return to the defaults. Main keys
 | `camera.index` | auto | Pinned camera index (used when `auto_select` is false) |
 | `camera.auto_select` | true | Pick the camera by name: GoPro/HERO first, then any external camera |
 | `camera.require_external` | true | Wait for an external camera; never fall back to the built-in one |
-| `camera.ignore_words` | facetime, built-in, desk view, iphone | Camera names treated as built-in |
+| `camera.ignore_words` | facetime, built-in | Camera names treated as built-in ("Desk View" is always skipped) |
 | `camera.poll_s` | 5 | How often to check for the camera while waiting |
 | `camera.width/height` | null (camera default) | Requested capture size |
 | `camera.mirror` | true | Mirror the preview (metrics are unaffected) |

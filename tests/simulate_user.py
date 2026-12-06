@@ -480,9 +480,11 @@ def build_scenario() -> None:
     at(t + 34.4, lambda: check(SIM.app.switch_requested or SIM.grabbers[-1] == 1, "choosing FaceTime in settings asks for a camera switch"))
     at(t + 35, click_action("tab:dashboard"))
     at(t + 36, lambda: check(SIM.grabbers[-1] == 1, "camera switched to FaceTime after choosing it"))
+    at(t + 36.1, lambda: check(SIM.app.recalibrate_hint() == "New camera. Recalibrate?", "switching camera asks to recalibrate"))
     at(t + 36.2, lambda: check(not SIM.app.using_gopro() and (not SIM.gopro or SIM.gopro[-1][1] is False), "GoPro screen alerts are off while using FaceTime"))
     at(t + 40, command({"cmd": "camera_auto"}))
     at(t + 46, lambda: check(SIM.grabbers[-1] == 0, "Auto camera goes back to the GoPro"))
+    at(t + 46.2, lambda: check(SIM.app.recalibrate_hint() is None, "back on the calibrated camera: no recalibrate hint"))
 
     at(t + 50, lambda: SIM.connected.__setitem__(0, False))
     at(t + 70, lambda: check(state()["status"] == "waiting", "unplugging the GoPro: waits and does not use FaceTime"))
@@ -556,6 +558,15 @@ def main() -> None:
     cfg = copy.deepcopy(P.DEFAULT_CONFIG)
     cfg["calibration"]["baselines"] = {}
     SIM.check(cfg["alerts"]["slouch_alert_s"] == 20, "default chime delay is 20 s")
+    cam = copy.deepcopy(cfg["camera"])
+    phone_names = {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera", 2: "Yethu's iPhone Camera"}
+    SIM.check(P.resolve_camera(cam, 6, phone_names) == 2, "Auto picks the iPhone (not Desk View, not FaceTime) when no GoPro")
+    SIM.check(P.resolve_camera(cam, 6, {**phone_names, 3: "HERO9 Black"}) == 3, "Auto still prefers the GoPro over the iPhone")
+    SIM.check(P.resolve_camera(cam, 6, {0: "FaceTime HD Camera", 1: "Yethu's iPhone Desk View Camera"}) is None, "Desk View alone is never used")
+    SIM.check(P.camera_label("Yethu's iPhone Camera") == "iPhone" and P.camera_label("HERO9 Black") == "HERO9", "camera buttons say iPhone / HERO9")
+    old = WORK / "old_config.json"
+    old.write_text(json.dumps({"camera": {"ignore_words": ["facetime", "built-in", "desk view", "iphone"]}}))
+    SIM.check("iphone" not in P.load_config(old)["camera"]["ignore_words"], "old configs stop ignoring the iPhone")
     cfg["alerts"]["slouch_alert_s"] = 10
     cfg["alerts"]["muted"] = False
     cfg["alerts"]["quiet_hours"]["enabled"] = False

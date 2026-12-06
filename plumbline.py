@@ -65,7 +65,7 @@ DEFAULT_CONFIG = {
         "index": None,
         "auto_select": True,
         "require_external": True,
-        "ignore_words": ["facetime", "built-in", "desk view", "iphone"],
+        "ignore_words": ["facetime", "built-in"],
         "poll_s": 5,
         "width": None,
         "height": None,
@@ -146,7 +146,10 @@ def load_config(path: Path) -> dict:
         return copy.deepcopy(DEFAULT_CONFIG)
     try:
         with path.open() as fh:
-            return deep_merge(DEFAULT_CONFIG, json.load(fh))
+            config = deep_merge(DEFAULT_CONFIG, json.load(fh))
+        words = config["camera"]["ignore_words"]
+        config["camera"]["ignore_words"] = [w for w in words if w not in ("iphone", "desk view")]
+        return config
     except (OSError, json.JSONDecodeError) as exc:
         print(f"[config] could not read {path}: {exc}; using defaults", file=sys.stderr)
         return copy.deepcopy(DEFAULT_CONFIG)
@@ -431,6 +434,26 @@ def probe_cameras(max_index: int, width: int, height: int) -> list[CameraInfo]:
 
 
 PREFERRED_CAMERA_WORDS = ("gopro", "hero")
+PHONE_CAMERA_WORDS = ("iphone", "continuity")
+SKIP_CAMERA_WORDS = ("desk view",)
+
+
+def camera_label(name: str) -> str:
+    lowered = name.lower()
+    if any(w in lowered for w in PHONE_CAMERA_WORDS):
+        return "iPhone"
+    if "facetime" in lowered:
+        return "FaceTime"
+    return name.split()[0] if name.split() else name
+
+
+def camera_rank(name: str) -> int:
+    lowered = name.lower()
+    if any(w in lowered for w in PREFERRED_CAMERA_WORDS):
+        return 0
+    if any(w in lowered for w in PHONE_CAMERA_WORDS):
+        return 1
+    return 2
 
 
 def camera_names() -> dict[int, str]:
@@ -464,11 +487,14 @@ def resolve_camera(cam: dict, max_scan: int, names: Optional[dict[int, str]] = N
         return pick_camera(probe_cameras(max_scan, cam["width"], cam["height"]), {})
     if not cam["auto_select"] and cam["index"] in names:
         return int(cam["index"])
-    usable = {i: n for i, n in names.items() if not cam["require_external"] or not is_builtin_camera(n, cam["ignore_words"])}
+    usable = {
+        i: n for i, n in names.items()
+        if not any(w in n.lower() for w in SKIP_CAMERA_WORDS)
+        and (not cam["require_external"] or not is_builtin_camera(n, cam["ignore_words"]))
+    }
     if not usable:
         return None
-    preferred = [i for i, n in usable.items() if any(w in n.lower() for w in PREFERRED_CAMERA_WORDS)]
-    return preferred[0] if preferred else min(usable)
+    return min(usable, key=lambda i: (camera_rank(usable[i]), i))
 
 
 def pick_camera(cameras: list[CameraInfo], names: dict[int, str]) -> Optional[int]:
@@ -1321,6 +1347,7 @@ class HudState:
     eye_next_s: Optional[float] = None
     sound_name: str = "Bubbles"
     moved: bool = False
+    moved_text: str = ""
     calibrated_at: Optional[str] = None
     on_call: bool = False
 
@@ -1900,7 +1927,7 @@ class Hud:
             right_label, right_value = "SLOUCHING FOR", fmt_duration(st.slouch_s)
             sub = "Moved your seat or camera? Press Recalibrate." if st.moved else st.sub_tip
         elif st.moved:
-            tip, tip_color = "Looks like you moved. Recalibrate?", C_EYE
+            tip, tip_color = st.moved_text or "Looks like you moved. Recalibrate?", C_EYE
         if mode in ("live", "slouch") and st.calibrated and st.calibrating_left is None and st.break_s > 0 and st.sit_s >= st.break_s and mode != "slouch":
             tip, tip_color = f"Time to stand up {DOT} sitting {int(st.sit_s // 60)} min", C_CHECK
         self.box(canvas, x0, y0, x1, y1, 16, bg)
@@ -2638,7 +2665,9 @@ class App:
         level = cfg["posture"].get("sensitivity", "normal")
         camera_options = [("auto", "Auto", bool(cam["auto_select"]))]
         for index, name in sorted(self.cameras.items()):
-            camera_options.append((str(index), name.split()[0], not cam["auto_select"] and cam["index"] == index))
+            if any(w in name.lower() for w in SKIP_CAMERA_WORDS):
+                continue
+            camera_options.append((str(index), camera_label(name), not cam["auto_select"] and cam["index"] == index))
         rows += [
             {"col": 1, "kind": "header", "label": "POSTURE"},
             {"col": 1, "kind": "segment", "label": "Sensitivity", "action": "set:sensitivity",
@@ -2855,6 +2884,7 @@ class App:
             self.show_toast("Calibration failed - stay in view", 3.5)
             return
         baseline["calibrated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        baseline["camera"] = self.current_camera_name()
         self.config["calibration"]["baselines"][self.view] = baseline
         self.persist()
         self.smoother.state = None
@@ -3026,6 +3056,23 @@ class App:
         self.cameras = camera_names() or self.cameras
         return bool(cam["require_external"] or not cam["auto_select"]) and resolve_camera(cam, self.max_scan, self.cameras) is None
 
+    def current_camera_name(self) -> str:
+        return self.cameras.get(self.camera_index, "") if self.camera_index is not None else ""
+
+    def camera_changed(self) -> bool:
+        base = self.baseline or {}
+        name = self.current_camera_name()
+        return bool(base.get("camera")) and bool(name) and base["camera"] != name
+
+    def recalibrate_hint(self) -> Optional[str]:
+        if self.calib_until is not None or self.baseline is None:
+            return None
+        if self.camera_changed():
+            return "New camera. Recalibrate?"
+        if self.mover.moved:
+            return "Looks like you moved. Recalibrate?"
+        return None
+
     def using_gopro(self) -> bool:
         name = self.cameras.get(self.camera_index, "") if self.camera_index is not None else ""
         return any(word in name.lower() for word in PREFERRED_CAMERA_WORDS)
@@ -3122,7 +3169,7 @@ class App:
             "paused": self.paused,
             "pause_until": self.pause_until,
             "window_visible": self.window_visible,
-            "moved": self.mover.moved,
+            "moved": self.recalibrate_hint() is not None,
             "login": login_enabled(),
             "login_available": APP_BUNDLE.exists(),
             "settings": True,
@@ -3208,7 +3255,8 @@ class App:
             demo=self.demo_until is not None and now < self.demo_until,
             eye_next_s=max(0.0, float(alerts["eye_break_min"]) * 60 - self.session.eye_present_s) if float(alerts["eye_break_min"]) > 0 else None,
             sound_name=SOUND_STYLES[self.alerter.style][0],
-            moved=self.mover.moved,
+            moved=self.recalibrate_hint() is not None,
+            moved_text=self.recalibrate_hint() or "",
             calibrated_at=baseline.get("calibrated_at"),
             on_call=not camera_ok and self.alerter.calls.mic_in_use(),
         )
