@@ -1267,6 +1267,8 @@ class Hud:
         self.shown_color: Optional[np.ndarray] = None
         self.level_color = C_NEUTRAL
         self.coach_issue: Optional[str] = None
+        self.coach_last: Optional[str] = None
+        self.coach_alpha = 0.0
         self.coach_start = 0.0
         self._coach_candidate: Optional[str] = None
         self._coach_candidate_since = 0.0
@@ -1279,9 +1281,12 @@ class Hud:
         if wanted != self._coach_candidate:
             self._coach_candidate = wanted
             self._coach_candidate_since = now
-        elif now - self._coach_candidate_since >= 2.5:
+        elif now - self._coach_candidate_since >= 1.0:
+            if wanted is not None:
+                self.coach_last = wanted
+                if self.coach_issue is None or wanted != self.coach_issue:
+                    self.coach_start = now
             self.coach_issue = wanted
-            self.coach_start = now
             self._coach_candidate = None
 
     def to_design(self, px: int, py: int) -> tuple[float, float]:
@@ -1730,7 +1735,12 @@ class Hud:
         fill = (x1 - 28 - x0) * min(1.0, ratio)
         if fill > 3:
             self.box(canvas, x0 + 14, 306, x0 + 14 + fill, 312, 3, sit_color)
-        self.coach_card(canvas, x0, 336, x1, 494, self.coach_issue, self.now, C_TILE, C_TEXT, C_DIM)
+        if self.coach_alpha > 0.01 and self.coach_last is not None:
+            px0, py0, px1, py1 = self.X(x0) - 1, self.Y(336) - 1, self.X(x1) + 1, self.Y(494) + 1
+            before = canvas[py0:py1, px0:px1].copy()
+            self.coach_card(canvas, x0, 336, x1, 494, self.coach_last, self.now, C_TILE, C_TEXT, C_DIM)
+            if self.coach_alpha < 0.99:
+                canvas[py0:py1, px0:px1] = cv2.addWeighted(canvas[py0:py1, px0:px1], self.coach_alpha, before, 1 - self.coach_alpha, 0)
         mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
         actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"), ("Hide", "hide"))
         gap = 6
@@ -1905,6 +1915,8 @@ class Hud:
             self.shown_color = self.shown_color + (target - self.shown_color) * (1 - math.exp(-dt_s / 0.12))
         self.level_color = tuple(int(c) for c in self.shown_color)
         self.update_coach(st, now)
+        target_alpha = 1.0 if self.coach_issue is not None else 0.0
+        self.coach_alpha += (target_alpha - self.coach_alpha) * (1 - math.exp(-dt_s / 0.15))
         if st.show_history:
             mode = "history"
         elif st.paused:
