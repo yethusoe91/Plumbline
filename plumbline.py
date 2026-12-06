@@ -1263,6 +1263,7 @@ class Hud:
         self._masks: dict = {}
         self.buttons: list[tuple[float, float, float, float, str]] = []
         self.hover: Optional[tuple[float, float]] = None
+        self.now = 0.0
 
     def to_design(self, px: int, py: int) -> tuple[float, float]:
         return (px - self.ox) / self.s, (py - self.oy) / self.s
@@ -1273,6 +1274,145 @@ class Hud:
             if x0 <= x <= x1 and y0 <= y <= y1:
                 return action
         return None
+
+    COACH_TEXT = {
+        None: ("HOW TO SIT", "Ears over shoulders", "over hips. Back on the chair."),
+        "neck": ("HOW TO FIX", "Pull your chin back", "Ears over your shoulders."),
+        "forward_head": ("HOW TO FIX", "Pull your chin back", "Ears over your shoulders."),
+        "lean": ("HOW TO FIX", "Sit back", "Back against the chair."),
+        "shoulders": ("HOW TO FIX", "Level your shoulders", "Drop the high side, relax."),
+        "head_tilt": ("HOW TO FIX", "Straighten your head", "Eyes level with the screen."),
+    }
+
+    @staticmethod
+    def coach_blend(now: float, period: float = 5.0) -> float:
+        u = (now % period) / period
+
+        def ease(v: float) -> float:
+            v = max(0.0, min(1.0, v))
+            return v * v * (3 - 2 * v)
+
+        if u < 0.3:
+            return 0.0
+        if u < 0.45:
+            return ease((u - 0.3) / 0.15)
+        if u < 0.88:
+            return 1.0
+        return 1.0 - ease((u - 0.88) / 0.12)
+
+    @staticmethod
+    def mix(a, b, t: float):
+        return tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))
+
+    @staticmethod
+    def rotate(p, pivot, deg: float):
+        r = math.radians(deg)
+        c, s_ = math.cos(r), math.sin(r)
+        dx, dy = p[0] - pivot[0], p[1] - pivot[1]
+        return pivot[0] + dx * c - dy * s_, pivot[1] + dx * s_ + dy * c
+
+    def coach_card(self, canvas, x0, y0, x1, y1, issue: Optional[str], now: float, bg, fg, sub) -> None:
+        self.box(canvas, x0, y0, x1, y1, 12, bg)
+        b = self.coach_blend(now)
+        guide = self.mix(C_BAD, C_GOOD, b)
+        art_w = min(170.0, (x1 - x0) * 0.5)
+        ax0, ay0, ax1, ay1 = x0 + 8, y0 + 8, x0 + 8 + art_w, y1 - 8
+        if issue in ("shoulders", "head_tilt"):
+            self.coach_front(canvas, (ax0, ay0, ax1, ay1), issue, b, guide)
+        else:
+            self.coach_side(canvas, (ax0, ay0, ax1, ay1), issue, b, guide)
+        label, line1, line2 = self.COACH_TEXT.get(issue, self.COACH_TEXT[None])
+        tx = ax1 + 12
+        tw = x1 - tx - 12
+        cy = (y0 + y1) / 2
+        self.text(canvas, label, tx, cy - 22, 11, sub, 2)
+        self.text(canvas, line1, tx, cy + 4, 16, fg, 3, max_w=tw)
+        self.text(canvas, line2, tx, cy + 26, 12, sub, 1, max_w=tw)
+
+    def _art_mapper(self, box, vx0, vy0, vw, vh):
+        ax0, ay0, ax1, ay1 = box
+        scale = min((ax1 - ax0) / vw, (ay1 - ay0) / vh)
+        ox = ax0 + ((ax1 - ax0) - vw * scale) / 2
+        oy = ay0 + ((ay1 - ay0) - vh * scale) / 2
+
+        def P(p):
+            return self.X(ox + (p[0] - vx0) * scale), self.Y(oy + (p[1] - vy0) * scale)
+
+        return P, scale
+
+    def coach_side(self, canvas, box, issue: Optional[str], b: float, guide) -> None:
+        P, sc = self._art_mapper(box, 60, 30, 300, 250)
+        lw = lambda w: max(1, int(round(w * sc * self.s)))
+        furniture = C_PAUSE_RING
+        body = C_SOFT
+        for a, c in (((96, 92), (96, 186)), ((96, 186), (194, 186)), ((110, 186), (110, 270)), ((184, 186), (184, 270)),
+                     ((236, 156), (352, 156)), ((248, 156), (248, 270)), ((340, 156), (340, 270)), ((330, 156), (330, 140)), ((318, 140), (342, 140))):
+            cv2.line(canvas, P(a), P(c), furniture, lw(8), cv2.LINE_AA)
+        cv2.line(canvas, P((60, 272)), P((360, 272)), C_LINE, lw(2), cv2.LINE_AA)
+        cv2.rectangle(canvas, P((324, 62)), P((334, 140)), C_MUTED_BAR, -1, cv2.LINE_AA)
+        hip = (116, 176)
+        cv2.polylines(canvas, [np.array([P(hip), P((190, 176)), P((196, 262)), P((222, 264))])], False, body, lw(16), cv2.LINE_AA)
+        torso_deg, head_shift, head_deg = {
+            "lean": (24, (0, 0), 4),
+            "neck": (8, (14, 6), 18),
+            "forward_head": (8, (14, 6), 18),
+        }.get(issue, (17, (10, 4), 14))
+        k = 1.0 - b
+        neck_base = (120, 104)
+
+        def head_pt(p):
+            moved = self.rotate(p, neck_base, head_deg * k)
+            return moved[0] + head_shift[0] * k, moved[1] + head_shift[1] * k
+
+        def body_pt(p, is_head=False):
+            q = head_pt(p) if is_head else p
+            return self.rotate(q, hip, torso_deg * k)
+
+        shoulder = body_pt((118, 108))
+        cv2.line(canvas, P(hip), P(body_pt((118, 106))), body, lw(18), cv2.LINE_AA)
+        arm = [body_pt((120, 112)), body_pt((134, 152)), (236, 148) if b > 0.5 else body_pt((236, 148))]
+        cv2.polylines(canvas, [np.array([P(p) for p in arm])], False, body, lw(12), cv2.LINE_AA)
+        cv2.line(canvas, P(body_pt((119, 104), True)), P(body_pt((121, 92), True)), body, lw(12), cv2.LINE_AA)
+        head = body_pt((122, 74), True)
+        cv2.circle(canvas, P(head), lw(19), body, -1, cv2.LINE_AA)
+        ear = body_pt((118, 76), True)
+        self.dashed(canvas, P((116, 38)), P((116, 186)), guide, lw(2), lw(5), lw(6))
+        for p in (ear, shoulder, hip):
+            cv2.circle(canvas, P(p), lw(5), C_INK, -1, cv2.LINE_AA)
+            cv2.circle(canvas, P(p), lw(5), guide, lw(3), cv2.LINE_AA)
+
+    def coach_front(self, canvas, box, issue: str, b: float, guide) -> None:
+        P, sc = self._art_mapper(box, 20, 20, 160, 180)
+        lw = lambda w: max(1, int(round(w * sc * self.s)))
+        body = C_SOFT
+        k = 1.0 - b
+        center = (100, 110)
+        tilt = 11 * k if issue == "shoulders" else 0
+        roll = 16 * k if issue == "head_tilt" else 3 * k
+        ls, rs = self.rotate((58, 110), center, tilt), self.rotate((142, 110), center, tilt)
+        torso = np.array([P(ls), P(rs), P((132, 196)), P((68, 196))])
+        cv2.fillPoly(canvas, [torso], C_MUTED_BAR, cv2.LINE_AA)
+        neck_base = self.rotate((100, 110), center, tilt)
+        neck_top = self.rotate((100, 88), neck_base, roll)
+        cv2.line(canvas, P(neck_base), P(neck_top), body, lw(14), cv2.LINE_AA)
+        head = self.rotate((100, 64), neck_base, roll)
+        cv2.circle(canvas, P(head), lw(24), body, -1, cv2.LINE_AA)
+        cv2.line(canvas, P(ls), P(rs), body, lw(10), cv2.LINE_AA)
+        if issue == "shoulders":
+            self.dashed(canvas, P((30, 110)), P((170, 110)), guide, lw(2), lw(5), lw(6))
+            dots = (ls, rs)
+        else:
+            self.dashed(canvas, P((100, 28)), P((100, 120)), guide, lw(2), lw(5), lw(6))
+            dots = (head, neck_base)
+        for p in dots:
+            cv2.circle(canvas, P(p), lw(5), C_INK, -1, cv2.LINE_AA)
+            cv2.circle(canvas, P(p), lw(5), guide, lw(3), cv2.LINE_AA)
+
+    def compact_button(self, canvas, x0, y0, x1, y1, label: str, action: str) -> None:
+        hovered = self.hover is not None and x0 <= self.hover[0] <= x1 and y0 <= self.hover[1] <= y1
+        self.box(canvas, x0, y0, x1, y1, 9, C_TRACK if hovered else C_TILE)
+        self.text(canvas, label, (x0 + x1) / 2, (y0 + y1) / 2 + 4, 12, C_TEXT if hovered else C_SOFT, 2, max_w=x1 - x0 - 10, align="center")
+        self.buttons.append((x0, y0, x1, y1, action))
 
     def button(self, canvas, x0, y0, x1, y1, label: str, key: str, action: str) -> None:
         hovered = self.hover is not None and x0 <= self.hover[0] <= x1 and y0 <= self.hover[1] <= y1
@@ -1551,13 +1691,15 @@ class Hud:
         fill = (x1 - 28 - x0) * min(1.0, ratio)
         if fill > 3:
             self.box(canvas, x0 + 14, 306, x0 + 14 + fill, 312, 3, sit_color)
-        mid = (x0 + x1) / 2
+        issue = st.issue if st.level in (WARN, BAD) else None
+        self.coach_card(canvas, x0, 336, x1, 494, issue, self.now, C_TILE, C_TEXT, C_DIM)
         mute_label = "Unmute" if st.sound_note == "Muted" else "Mute"
-        self.button(canvas, x0, 340, mid - 5, 386, "Calibrate", "C", "calibrate")
-        self.button(canvas, mid + 5, 340, x1, 386, "Pause", "P", "pause")
-        self.button(canvas, x0, 394, mid - 5, 440, "History", "H", "history")
-        self.button(canvas, mid + 5, 394, x1, 440, mute_label, "M", "mute")
-        self.button(canvas, x0, 448, x1, 494, "Hide window", "", "hide")
+        actions = (("Calibrate", "calibrate"), ("Pause", "pause"), ("History", "history"), (mute_label, "mute"), ("Hide", "hide"))
+        gap = 6
+        bw = (x1 - x0 - gap * (len(actions) - 1)) / len(actions)
+        for i, (label, action) in enumerate(actions):
+            bx = x0 + i * (bw + gap)
+            self.compact_button(canvas, bx, 502, bx + bw, 542, label, action)
         self.footer(canvas, st, x0 + 2, x1, C_DIM)
 
     def panel_slouch(self, canvas, st: HudState) -> None:
@@ -1571,6 +1713,7 @@ class Hud:
         self.text(canvas, "DO THIS", x0 + 16, 236, 12, C_INK, 2)
         self.text(canvas, st.tip, x0 + 16, 268, 24, C_INK, 3, max_w=x1 - x0 - 32)
         self.text(canvas, st.sub_tip, x0 + 16, 296, 14, C_INK, 2, max_w=x1 - x0 - 32)
+        self.coach_card(canvas, x0, 330, x1, 520, st.issue, self.now, bgr("33191A"), (255, 255, 255), C_SLOUCH_SOFT)
         if not st.sound_on:
             note = f"{st.sound_note} {DOT} no chime"
         elif st.chime_next_s is not None:
@@ -1714,6 +1857,7 @@ class Hud:
     def render(self, frame, landmarks, st: HudState, min_vis: float, now: float) -> np.ndarray:
         canvas = np.full((self.h, self.w, 3), C_BG, dtype=np.uint8)
         self.buttons = []
+        self.now = now
         if st.show_history:
             mode = "history"
         elif st.paused:
