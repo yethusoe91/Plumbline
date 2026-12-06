@@ -52,6 +52,8 @@ case "$OS" in
     command -v apt-get >/dev/null 2>&1 || say "Not Ubuntu/Debian: install Python 3.10-3.12, venv, libGL and libnotify yourself."
     missing=()
     ldconfig -p 2>/dev/null | grep -q 'libGL.so.1' || missing+=(libgl1)
+    ldconfig -p 2>/dev/null | grep -q 'libEGL.so.1' || missing+=(libegl1)
+    ldconfig -p 2>/dev/null | grep -q 'libGLESv2.so.2' || missing+=(libgles2)
     ldconfig -p 2>/dev/null | grep -q 'libglib-2.0.so.0' || missing+=(libglib2.0-0)
     command -v notify-send >/dev/null 2>&1 || missing+=(libnotify-bin)
     command -v paplay >/dev/null 2>&1 || command -v aplay >/dev/null 2>&1 || missing+=(pulseaudio-utils)

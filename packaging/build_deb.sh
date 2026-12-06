@@ -40,7 +40,7 @@ Package: plumbline
 Version: $VERSION
 Architecture: $ARCH
 Maintainer: Ye Thu Soe <487033+yethusoe91@users.noreply.github.com>
-Depends: libgl1, libglib2.0-0, libnotify-bin, pulseaudio-utils | alsa-utils
+Depends: libgl1, libegl1, libgles2, libglib2.0-0, libnotify-bin, pulseaudio-utils | alsa-utils
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$ROOTFS" | cut -f1)
