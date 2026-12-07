@@ -39,6 +39,7 @@ if sys.platform == "darwin":
             "LSMinimumSystemVersion": "12.0",
             "LSUIElement": True,
             "NSCameraUsageDescription": "Plumbline watches your sitting posture. Video stays on this Mac.",
+            "NSCameraUseContinuityCameraDeviceType": True,
             "NSHighResolutionCapable": True,
         },
     )
