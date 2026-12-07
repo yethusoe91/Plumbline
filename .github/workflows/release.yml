@@ -54,7 +54,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - run: PYTHON=python packaging/build_mac.sh
+      - name: Build the app
+        run: |
+          set -o pipefail
+          limit='my $t=shift; my $p=fork; if(!$p){setpgrp(0,0); exec @ARGV; exit 127} $SIG{ALRM}=sub{kill "TERM",-$p; sleep 5; kill "KILL",-$p; exit 124}; alarm $t; waitpid($p,0); exit($?>>8)'
+          if ! PYTHON=python perl -e "$limit" 1500 bash -x packaging/build_mac.sh 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            echo "::error title=build::$(tail -n 30 "$RUNNER_TEMP/build.log" | cut -c1-200 | tr '\n' '|')"
+            exit 1
+          fi
       - name: Smoke test the app
         run: |
           export PLUMBLINE_HOME="$RUNNER_TEMP/home"
@@ -72,7 +79,7 @@ jobs:
           path: dist/*.dmg
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.deb.result == 'success'
     needs: [deb, dmg]
     runs-on: ubuntu-latest
     steps:
