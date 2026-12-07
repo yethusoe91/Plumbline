@@ -1466,6 +1466,10 @@ def bgr(code: str) -> tuple[int, int, int]:
     return int(code[4:6], 16), int(code[2:4], 16), int(code[0:2], 16)
 
 
+def fill_solid(img: np.ndarray, color) -> None:
+    cv2.rectangle(img, (0, 0), (img.shape[1] - 1, img.shape[0] - 1), color, -1)
+
+
 C_BG = bgr("0B0D10")
 C_VIDEO = bgr("181C22")
 C_TILE = bgr("14171C")
@@ -1993,7 +1997,7 @@ class Hud:
     def place_figure(self, canvas, shape):
         x0, y0, x1, y1, *_, to_canvas = self.video_transform(shape)
         area = canvas[y0:y1, x0:x1]
-        area[:] = C_FIG_BG
+        fill_solid(area, C_FIG_BG)
         step = self.L(43)
         for gx in range(self.L(28), x1 - x0, step):
             cv2.line(area, (gx, 0), (gx, y1 - y0), C_FIG_GRID, 1)
@@ -2185,7 +2189,7 @@ class Hud:
         src = resized[max(0, offy) : max(0, offy) + vh, max(0, offx) : max(0, offx) + vw]
         dx, dy = max(0, -offx), max(0, -offy)
         if src.shape[0] < vh or src.shape[1] < vw:
-            area[:] = C_VIDEO
+            fill_solid(area, C_VIDEO)
         area[dy : dy + src.shape[0], dx : dx + src.shape[1]] = src
         self.round_corners(area, self.L(14))
         return to_canvas
@@ -2904,7 +2908,7 @@ class Hud:
             frame_color, frame_w = C_LINE, 5
         else:
             frame_color, frame_w = self.level_color, 5
-        canvas[:] = frame_color
+        fill_solid(canvas, frame_color)
         self.box(canvas, frame_w, frame_w, self.W - frame_w, self.H - frame_w, 18, C_BG)
 
         self.tabs(canvas, st)
