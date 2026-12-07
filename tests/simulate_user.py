@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import plumbline  # noqa: E402
 
-MODULES = [plumbline] + [importlib.import_module(f"plumbline.{m.name}") for m in pkgutil.iter_modules(plumbline.__path__) if m.name != "__main__"]
+MODULES = [plumbline] + [importlib.import_module(m.name) for m in pkgutil.walk_packages(plumbline.__path__, "plumbline.") if m.name != "plumbline.__main__"]
 
 
 class Package:
