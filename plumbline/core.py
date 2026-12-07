@@ -41,9 +41,7 @@ STATE_PATH = DATA / ".state.json"
 COMMAND_PATH = DATA / ".commands.jsonl"
 MENUBAR_ICONS = DATA / "menubar_icons"
 
-
 DEG = "°" if int(cv2.__version__.split(".")[0]) >= 5 else " deg"
-
 
 GOOD, WARN, BAD = 0, 1, 2
 

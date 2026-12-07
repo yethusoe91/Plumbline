@@ -11,7 +11,6 @@ from typing import Optional
 
 GOPRO_FRONT_LCD_SETTING = 154
 
-
 GOPRO_SEARCH_S = 30.0
 GOPRO_RETRY_S = 5.0
 GOPRO_JOIN_S = 3.0

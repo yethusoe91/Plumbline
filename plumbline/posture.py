@@ -27,7 +27,6 @@ EDGE_TIP = "Shoulders near the edge. Tilt the screen down a little."
 EDGE_Y = 0.92
 EDGE_RELEASE = 0.04
 
-
 MIN_SHOULDER_TO_EAR = 1.4
 SHOULDER_JUMP = 0.12
 EAR_STILL = 0.06
@@ -35,9 +34,7 @@ GUESS_WIDTH = 0.85
 TURNED_WIDTH = 0.6
 STILL_MOVE = 0.04
 
-
 RELEASE = 0.8
-
 
 CALIB_MAX_SPREAD = 0.03
 

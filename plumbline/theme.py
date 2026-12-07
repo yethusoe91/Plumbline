@@ -43,9 +43,7 @@ C_CHIP = bgr("1A1E24")
 C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 
-
 COLOR = {GOOD: C_GOOD, WARN: C_CHECK, BAD: C_BAD, None: C_NEUTRAL}
-
 
 FONT = cv2.FONT_HERSHEY_DUPLEX
 CAP_HEIGHT = cv2.getTextSize("H", FONT, 1.0, 1)[0][1]
