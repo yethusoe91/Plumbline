@@ -8,7 +8,6 @@ import html as html_lib
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import signal
@@ -27,25 +26,31 @@ from typing import Optional
 import cv2
 import numpy as np
 
-
-APP_NAME = "Plumbline"
-WINDOW = "Plumbline"
-SYSTEM = platform.system()
-FROZEN = bool(getattr(sys, "frozen", False))
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def data_home() -> Path:
-    override = os.environ.get("PLUMBLINE_HOME")
-    if override:
-        return Path(override).expanduser()
-    if not FROZEN:
-        return ROOT
-    if SYSTEM == "Darwin":
-        return Path.home() / "Library" / "Application Support" / APP_NAME
-    if SYSTEM == "Windows":
-        return Path(os.environ.get("APPDATA", str(Path.home()))) / APP_NAME
-    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "plumbline"
+from .core import (
+    APP_NAME,
+    BAD,
+    BUNDLED_MODELS_DIR,
+    COMMAND_PATH,
+    DATA,
+    DEFAULT_CONFIG_PATH,
+    DEG,
+    FROZEN,
+    GOOD,
+    HISTORY_PATH,
+    LABEL,
+    LOCK_PATH,
+    MENUBAR_ICONS,
+    MODELS_DIR,
+    ROOT,
+    SOUNDS_DIR,
+    STATE_PATH,
+    SYSTEM,
+    WARN,
+    WINDOW,
+    fmt_duration,
+    fmt_minutes,
+    silenced_stderr,
+)
 
 
 def app_bundle() -> Path:
@@ -55,17 +60,6 @@ def app_bundle() -> Path:
     return Path.home() / "Applications" / "Plumbline.app"
 
 
-DATA = data_home()
-DATA.mkdir(parents=True, exist_ok=True)
-BUNDLED_MODELS_DIR = ROOT / "models"
-MODELS_DIR = DATA / "models"
-SOUNDS_DIR = DATA / "sounds"
-DEFAULT_CONFIG_PATH = DATA / "config.json"
-HISTORY_PATH = DATA / "history.json"
-LOCK_PATH = DATA / ".plumbline.lock"
-STATE_PATH = DATA / ".state.json"
-COMMAND_PATH = DATA / ".commands.jsonl"
-MENUBAR_ICONS = DATA / "menubar_icons"
 APP_BUNDLE = app_bundle()
 LOGIN_AGENT_ID = "com.plumbline.login"
 LOGIN_AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LOGIN_AGENT_ID}.plist"
@@ -73,14 +67,14 @@ CAMERA_HINT = (
     "Check: GoPro Webcam app shows the camera as connected; "
     + ("macOS camera permission is granted to your terminal app (System Settings > Privacy & Security > Camera)." if SYSTEM == "Darwin" else "no other app is using the camera.")
 )
-DEG = "°" if int(cv2.__version__.split(".")[0]) >= 5 else " deg"
+
 
 MODEL_URLS = {
     "lite": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
     "full": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
 }
 
-GOOD, WARN, BAD = 0, 1, 2
+
 NOSE, L_EAR, R_EAR, L_SHOULDER, R_SHOULDER = 0, 7, 8, 11, 12
 
 DEFAULT_CONFIG = {
@@ -186,18 +180,6 @@ def save_config(path: Path, config: dict) -> None:
         json.dump(config, fh, indent=2)
         fh.write("\n")
     tmp.replace(path)
-
-
-def fmt_minutes(seconds: float) -> str:
-    minutes = int(seconds // 60)
-    return f"{minutes // 60} h {minutes % 60:02d} m" if minutes >= 60 else f"{minutes} m"
-
-
-def fmt_duration(seconds: float) -> str:
-    seconds = int(max(0, seconds))
-    hours, rem = divmod(seconds, 3600)
-    minutes, secs = divmod(rem, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 def capture_backend() -> int:
@@ -621,20 +603,6 @@ class FrameGrabber:
 
     def wait(self, timeout: float) -> None:
         self._thread.join(timeout)
-
-
-@contextmanager
-def silenced_stderr():
-    sys.stderr.flush()
-    saved = os.dup(2)
-    devnull = os.open(os.devnull, os.O_WRONLY)
-    try:
-        os.dup2(devnull, 2)
-        yield
-    finally:
-        os.dup2(saved, 2)
-        os.close(saved)
-        os.close(devnull)
 
 
 def ensure_model(name: str) -> Path:
@@ -1510,7 +1478,8 @@ FIGURE_CAPTION = {
     "head_tilt": "Head tilted to one side",
 }
 COLOR = {GOOD: C_GOOD, WARN: C_CHECK, BAD: C_BAD, None: C_NEUTRAL}
-LABEL = {GOOD: "Good", WARN: "Check", BAD: "Slouch", None: "No person"}
+
+
 FONT = cv2.FONT_HERSHEY_DUPLEX
 CAP_HEIGHT = cv2.getTextSize("H", FONT, 1.0, 1)[0][1]
 DOT = "·" if DEG == "°" else "-"
