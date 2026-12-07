@@ -24,7 +24,6 @@ from .core import (
     COMMAND_PATH,
     DATA,
     DEFAULT_CONFIG_PATH,
-    DEG,
     FROZEN,
     GOOD,
     HISTORY_PATH,
@@ -84,6 +83,38 @@ from .posture import (
 )
 from .history import FADE_FACTOR, History, MetricsLog, RIBBON_MIN_TICKS, Session, TICK_MIN
 from .alerts import Alerter, SOUND_STYLES, parse_clock
+from .theme import (
+    CAP_HEIGHT,
+    COLOR,
+    C_BAD,
+    C_BG,
+    C_CHECK,
+    C_CHIP,
+    C_DIM,
+    C_EYE,
+    C_EYE_BG,
+    C_EYE_TRACK,
+    C_FIG_BG,
+    C_FIG_GRID,
+    C_GOOD,
+    C_INK,
+    C_LINE,
+    C_MUTED_BAR,
+    C_NEUTRAL,
+    C_PAUSE_BG,
+    C_PAUSE_RING,
+    C_SLOUCH_SOFT,
+    C_SOFT,
+    C_TEXT,
+    C_TILE,
+    C_TRACK,
+    C_VIDEO,
+    DOT,
+    FONT,
+    bgr,
+    fill_solid,
+    pct_color,
+)
 
 
 CAMERA_HINT = (
@@ -99,40 +130,6 @@ CALIB_MIN_SAMPLES = 8
 CALIB_MAX_S = 10.0
 
 
-def bgr(code: str) -> tuple[int, int, int]:
-    code = code.lstrip("#")
-    return int(code[4:6], 16), int(code[2:4], 16), int(code[0:2], 16)
-
-
-def fill_solid(img: np.ndarray, color) -> None:
-    cv2.rectangle(img, (0, 0), (img.shape[1] - 1, img.shape[0] - 1), color, -1)
-
-
-C_BG = bgr("0B0D10")
-C_VIDEO = bgr("181C22")
-C_TILE = bgr("14171C")
-C_TRACK = bgr("262B33")
-C_LINE = bgr("2C323B")
-C_MUTED_BAR = bgr("4A525E")
-C_TEXT = bgr("F2F4F7")
-C_DIM = bgr("A3ACB9")
-C_SOFT = bgr("C3CAD3")
-C_INK = bgr("0B0D10")
-C_GOOD = bgr("3DDC97")
-C_CHECK = bgr("FFB547")
-C_BAD = bgr("FF6B5E")
-C_EYE = bgr("7CC4FF")
-C_NEUTRAL = bgr("6B7380")
-C_SLOUCH_PANEL = bgr("24120F")
-C_SLOUCH_SOFT = bgr("F0B8B2")
-C_EYE_BG = bgr("0F1A26")
-C_EYE_TRACK = bgr("1E3347")
-C_EYE_SOFT = bgr("D7E7F5")
-C_PAUSE_BG = bgr("101318")
-C_PAUSE_RING = bgr("3A414C")
-C_CHIP = bgr("1A1E24")
-C_FIG_BG = bgr("0E1116")
-C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
 INPUT_SLICE_MS = 15
 CALM_FRAME_S = 0.18
@@ -150,12 +147,8 @@ FIGURE_CAPTION = {
     "shoulders": "Shoulders not level",
     "head_tilt": "Head tilted to one side",
 }
-COLOR = {GOOD: C_GOOD, WARN: C_CHECK, BAD: C_BAD, None: C_NEUTRAL}
 
 
-FONT = cv2.FONT_HERSHEY_DUPLEX
-CAP_HEIGHT = cv2.getTextSize("H", FONT, 1.0, 1)[0][1]
-DOT = "·" if DEG == "°" else "-"
 KEY_HELP = [
     ("C", "Calibrate (sit upright first)"),
     ("M", "Mute / unmute chimes"),
@@ -170,12 +163,6 @@ KEY_HELP = [
     ("?", "Show / hide this help"),
     ("Q", "Quit Plumbline"),
 ]
-
-
-def pct_color(pct: Optional[float]) -> tuple[int, int, int]:
-    if pct is None:
-        return C_TEXT
-    return C_GOOD if pct >= 80 else C_CHECK if pct >= 60 else C_BAD
 
 
 def calibrated_note(stamp: str) -> str:
