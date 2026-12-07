@@ -77,6 +77,7 @@ Settings and history stay on your computer:
 
 - **No camera:** allow camera access (macOS: System Settings → Privacy & Security → Camera). Close other apps using the camera. On Ubuntu, add yourself to the `video` group: `sudo usermod -aG video $USER`, then log out and in.
 - **Wrong camera:** press `N`, or pick one in Settings.
+- **Camera glitches on macOS:** Plumbline uses native macOS capture. To go back to OpenCV, set `"backend": "opencv"` under `"camera"` in `config.json` and restart.
 - **Always Check or Slouch:** recalibrate with `C` while sitting upright, especially after moving the camera.
 
 ## Build

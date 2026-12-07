@@ -195,3 +195,14 @@ class FrameGrabber:
 
 CAPTURE_SIZE = (1280, 720)
 CAPTURE_FPS = 12
+
+
+def make_grabber(index: int, width: Optional[int], height: Optional[int], fps: Optional[int] = None, uid: Optional[str] = None, backend: str = "auto"):
+    if SYSTEM == "Darwin" and backend != "opencv":
+        try:
+            from .avf import NativeFrameGrabber
+
+            return NativeFrameGrabber(index, width, height, fps, uid)
+        except Exception as exc:
+            print(f"[camera] native capture unavailable ({exc}); using OpenCV", file=sys.stderr, flush=True)
+    return FrameGrabber(index, width, height, fps)

@@ -295,6 +295,7 @@ def patch() -> None:
     P.STATE_PATH = WORK / ".state.json"
     P.COMMAND_PATH = WORK / ".commands.jsonl"
     P.FrameGrabber = FakeGrabber
+    P.make_grabber = lambda index, width, height, fps=None, uid=None, backend="auto": FakeGrabber(index, width, height, fps)
     P.PoseDetector = FakeDetector
     P.GoProScreen = FakeGoPro
     P.ScreenLockProbe = FakeLock

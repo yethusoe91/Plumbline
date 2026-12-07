@@ -13,7 +13,7 @@ for pkg in ("mediapipe",):
     hidden += h
 datas.append((str(ROOT / "models" / "pose_landmarker_lite.task"), "models"))
 if sys.platform == "darwin":
-    hidden += ["rumps", "AppKit", "Foundation", "objc"]
+    hidden += ["rumps", "AppKit", "Foundation", "objc", "AVFoundation", "CoreMedia", "Quartz", "libdispatch"]
 
 a = Analysis(
     [str(ROOT / "launcher.py")],

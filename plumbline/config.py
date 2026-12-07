@@ -17,6 +17,7 @@ DEFAULT_CONFIG = {
         "height": None,
         "mirror": True,
         "max_scan": 6,
+        "backend": "auto",
     },
     "display": {"width": 1024, "height": 600, "x": None, "y": None, "fullscreen": False, "video_fit": "fill", "camera_view": "figure", "auto_place": True, "auto_fullscreen": True},
     "processing": {"fps": 10, "inference_width": 640, "model": "lite", "smoothing": 0.35, "min_visibility": 0.5},

@@ -7,12 +7,12 @@ from typing import Optional
 from ..camera import (
     CAMERA_UIDS,
     CAPTURE_FPS,
-    FrameGrabber,
     PREFERRED_CAMERA_WORDS,
     SKIP_CAMERA_WORDS,
     camera_label,
     camera_names,
     is_builtin_camera,
+    make_grabber,
     probe_cameras,
     resolve_camera,
 )
@@ -35,7 +35,7 @@ class CameraMixin:
         cam = self.config["camera"]
         self.camera_index = index
         self.camera_uid = CAMERA_UIDS.get(index)
-        self.grabber = FrameGrabber(index, cam["width"], cam["height"], CAPTURE_FPS)
+        self.grabber = make_grabber(index, cam["width"], cam["height"], CAPTURE_FPS, self.camera_uid, cam.get("backend", "auto"))
         return True
 
     def next_camera(self) -> None:
