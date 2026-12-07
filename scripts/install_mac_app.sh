@@ -55,7 +55,7 @@ PLIST
 cat > "$APP/Contents/MacOS/Plumbline" <<LAUNCH
 #!/bin/zsh
 cd "$REPO"
-exec "$REPO/.venv/bin/python" "$REPO/plumbline.py" >> "$LOG" 2>&1
+exec "$REPO/.venv/bin/python" -m plumbline >> "$LOG" 2>&1
 LAUNCH
 chmod +x "$APP/Contents/MacOS/Plumbline"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true

@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
 import copy
 import ctypes
 import datetime as dt
+import html as html_lib
 import json
 import math
 import os
@@ -12,7 +12,6 @@ import platform
 import re
 import shutil
 import signal
-import html as html_lib
 import struct
 import subprocess
 import sys
@@ -25,17 +24,15 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Optional
 
-os.environ.setdefault("GLOG_minloglevel", "2")
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-
 import cv2
 import numpy as np
+
 
 APP_NAME = "Plumbline"
 WINDOW = "Plumbline"
 SYSTEM = platform.system()
 FROZEN = bool(getattr(sys, "frozen", False))
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def data_home() -> Path:
@@ -4361,7 +4358,7 @@ def raise_keyboard_interrupt(signum, frame) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Local real-time sitting posture monitor (MediaPipe Pose + OpenCV).")
+    p = argparse.ArgumentParser(prog="plumbline", description="Local real-time sitting posture monitor (MediaPipe Pose + OpenCV).")
     p.add_argument("--camera", type=int, help="camera index to use; disables auto-select (saved)")
     p.add_argument("--auto-camera", action="store_true", help="go back to auto-selecting the camera (saved)")
     p.add_argument("--any-camera", action="store_true", help="also allow the built-in camera instead of waiting for an external one (saved)")
@@ -4469,7 +4466,3 @@ def main() -> None:
         pass
     finally:
         app.shutdown()
-
-
-if __name__ == "__main__":
-    main()

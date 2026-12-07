@@ -119,7 +119,7 @@ else
 Type=Application
 Name=Plumbline
 Comment=Sitting posture monitor
-Exec=sh -c 'cd "$REPO" && exec "$REPO/.venv/bin/python" plumbline.py'
+Exec=sh -c 'cd "$REPO" && exec "$REPO/.venv/bin/python" -m plumbline'
 Icon=plumbline
 Terminal=false
 Categories=Utility;Health;
@@ -137,5 +137,5 @@ DESK
   fi
   echo
   echo "Done. Open Plumbline from the app menu, or run:"
-  echo "  $REPO/.venv/bin/python $REPO/plumbline.py"
+  echo "  cd $REPO && .venv/bin/python -m plumbline"
 fi

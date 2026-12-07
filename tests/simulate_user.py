@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import importlib
 import json
 import math
 import os
+import pkgutil
 import sys
 import tempfile
 import time as real_time
@@ -17,7 +19,25 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import plumbline as P  # noqa: E402
+import plumbline  # noqa: E402
+
+MODULES = [plumbline] + [importlib.import_module(f"plumbline.{m.name}") for m in pkgutil.iter_modules(plumbline.__path__) if m.name != "__main__"]
+
+
+class Package:
+    def __getattr__(self, name):
+        for mod in MODULES:
+            if name in vars(mod):
+                return vars(mod)[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        for mod in MODULES:
+            if name in vars(mod):
+                setattr(mod, name, value)
+
+
+P = Package()
 
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp(prefix="plumbline-sim-"))
 OUT.mkdir(parents=True, exist_ok=True)
