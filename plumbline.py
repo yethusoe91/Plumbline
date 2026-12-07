@@ -1497,6 +1497,8 @@ C_FIG_BG = bgr("0E1116")
 C_FIG_GRID = bgr("1A1F26")
 PEEK_S = 8.0
 INPUT_SLICE_MS = 15
+CALM_FRAME_S = 0.18
+LIVELY_AFTER_INPUT_S = 2.0
 CAPTURE_SIZE = (1280, 720)
 CAPTURE_FPS = 12
 STATS_TTL_S = 2.0
@@ -1625,6 +1627,7 @@ class Hud:
         self.coach_last: Optional[str] = None
         self.coach_alpha = 0.0
         self.coach_start = 0.0
+        self.lively = True
         self.camera_chip: Optional[tuple] = None
         self._coach_candidate: Optional[str] = None
         self._coach_candidate_since = 0.0
@@ -2886,6 +2889,7 @@ class Hud:
         self.update_coach(st, now)
         target_alpha = 1.0 if self.coach_issue is not None else 0.0
         self.coach_alpha += (target_alpha - self.coach_alpha) * (1 - math.exp(-dt_s / 0.15))
+        fading = abs(target_alpha - self.coach_alpha) > 0.01 or float(np.abs(target - self.shown_color).max()) > 1
         if st.paused:
             mode = "paused"
         elif not st.camera_ok:
@@ -2896,6 +2900,7 @@ class Hud:
             mode = "slouch"
         else:
             mode = "live"
+        self.lively = fading or st.demo or st.calibrating_left is not None or mode in ("slouch", "eye")
 
         if mode == "slouch":
             frame_color, frame_w = C_BAD, 7
@@ -3277,6 +3282,9 @@ class App:
         self._nswindow = None
         self.render_scale = 1
         self._last_scale_check = 0.0
+        self._shown_canvas: Optional[np.ndarray] = None
+        self._shown_at = 0.0
+        self._input_at = 0.0
         self.clicks: list[str] = []
         self.shown_reason: dict = {}
 
@@ -3321,6 +3329,7 @@ class App:
             self.start_menubar()
 
     def on_mouse(self, event: int, x: int, y: int, flags: int, param) -> None:
+        self._input_at = time.monotonic()
         if event == cv2.EVENT_MOUSEMOVE:
             self.hud.hover = (x, y)
         elif event == cv2.EVENT_LBUTTONUP:
@@ -3571,7 +3580,18 @@ class App:
             return self.mini_display.x, self.mini_display.y
         return None
 
+    def present(self, canvas: np.ndarray, now: float) -> None:
+        last = self._shown_canvas
+        if last is not None and last.shape == canvas.shape and np.array_equal(last, canvas):
+            return
+        calm = not self.hud.lively and now - self._input_at > LIVELY_AFTER_INPUT_S
+        if calm and last is not None and now - self._shown_at < CALM_FRAME_S:
+            return
+        cv2.imshow(WINDOW, canvas)
+        self._shown_canvas, self._shown_at = canvas, now
+
     def setup_window(self) -> None:
+        self._shown_canvas = None
         disp = self.config["display"]
         self.fullscreen = bool(disp["fullscreen"])
         self.mini_display = None
@@ -4284,7 +4304,7 @@ class App:
             budget = 0.5 if self.paused else target_dt
             if self.window_open:
                 state = self.build_hud_state(now, camera_ok)
-                cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, state, self.min_vis, now))
+                self.present(self.hud.render(frame if camera_ok else None, landmarks, state, self.min_vis, now), now)
                 if not self._styled:
                     self.style_window()
                 elif now - self._last_scale_check > 2.0:
@@ -4296,7 +4316,8 @@ class App:
                     break
                 if acted and self.window_open:
                     redraw = time.monotonic()
-                    cv2.imshow(WINDOW, self.hud.render(frame if camera_ok else None, landmarks, self.build_hud_state(redraw, camera_ok), self.min_vis, redraw))
+                    self._input_at = redraw
+                    self.present(self.hud.render(frame if camera_ok else None, landmarks, self.build_hud_state(redraw, camera_ok), self.min_vis, redraw), redraw)
                     if not self.handle_key(cv2.waitKey(1)):
                         result = "quit"
                         break
