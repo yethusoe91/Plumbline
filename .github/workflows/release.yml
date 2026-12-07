@@ -80,6 +80,13 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: Add version-free copies for latest links
+        run: |
+          shopt -s nullglob
+          cd out
+          for f in Plumbline-*-mac-*.dmg; do cp "$f" "Plumbline-mac-${f##*-mac-}"; done
+          for f in plumbline_*_*.deb; do cp "$f" "plumbline_${f##*_}"; done
+          ls -la
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
