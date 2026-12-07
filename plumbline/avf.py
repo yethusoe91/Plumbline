@@ -17,6 +17,7 @@ from Foundation import NSObject
 from .camera import CAPTURE_SIZE
 
 NV12 = Quartz.kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+NV12_FULL = Quartz.kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
 WATCH_S = 0.5
 
 
@@ -46,7 +47,7 @@ def best_format(device, width: int, height: int, fps: float):
     return fmt, min(max(fps, lowest), highest)
 
 
-def nv12_to_bgr(buf) -> np.ndarray:
+def nv12_to_bgr(buf, full_range: bool) -> np.ndarray:
     Quartz.CVPixelBufferLockBaseAddress(buf, Quartz.kCVPixelBufferLock_ReadOnly)
     try:
         w = Quartz.CVPixelBufferGetWidth(buf)
@@ -57,6 +58,9 @@ def nv12_to_bgr(buf) -> np.ndarray:
         luma = np.frombuffer(Quartz.CVPixelBufferGetBaseAddressOfPlane(buf, 0).as_buffer(luma_stride * h), np.uint8)
         chroma = np.frombuffer(Quartz.CVPixelBufferGetBaseAddressOfPlane(buf, 1).as_buffer(chroma_stride * chroma_h), np.uint8)
         planes = np.vstack([luma.reshape(h, luma_stride)[:, :w], chroma.reshape(chroma_h, chroma_stride)[:, :w]])
+        if full_range:
+            planes[:h] = cv2.convertScaleAbs(planes[:h], alpha=219 / 255, beta=16)
+            planes[h:] = cv2.convertScaleAbs(planes[h:], alpha=224 / 255, beta=128 * (1 - 224 / 255))
         return cv2.cvtColor(planes, cv2.COLOR_YUV2BGR_NV12)
     finally:
         Quartz.CVPixelBufferUnlockBaseAddress(buf, Quartz.kCVPixelBufferLock_ReadOnly)
@@ -95,15 +99,16 @@ class NativeFrameGrabber:
         self._session = AV.AVCaptureSession.alloc().init()
         self._session.beginConfiguration()
         self._session.addInput_(dev_input)
+        want_w, want_h = (width, height) if width and height else CAPTURE_SIZE
+        fmt, rate = best_format(self._device, want_w, want_h, float(fps or 30))
+        self._full_range = CM.CMFormatDescriptionGetMediaSubType(fmt.formatDescription()) == NV12_FULL
         self._output = AV.AVCaptureVideoDataOutput.alloc().init()
-        self._output.setVideoSettings_({Quartz.kCVPixelBufferPixelFormatTypeKey: NV12})
+        self._output.setVideoSettings_({Quartz.kCVPixelBufferPixelFormatTypeKey: NV12_FULL if self._full_range else NV12})
         self._output.setAlwaysDiscardsLateVideoFrames_(True)
         self._sink = SampleSink.alloc().initWithCallback_(self._on_sample)
         self._queue = libdispatch.dispatch_queue_create(b"plumbline.camera", None)
         self._output.setSampleBufferDelegate_queue_(self._sink, self._queue)
         self._session.addOutput_(self._output)
-        want_w, want_h = (width, height) if width and height else CAPTURE_SIZE
-        fmt, rate = best_format(self._device, want_w, want_h, float(fps or 30))
         self._locked, _ = self._device.lockForConfiguration_(None)
         if self._locked:
             self._device.setActiveFormat_(fmt)
@@ -144,7 +149,7 @@ class NativeFrameGrabber:
     def latest(self) -> tuple[int, Optional[np.ndarray], float]:
         with self._lock:
             if self._pending is not None:
-                self._frame, self._pending = nv12_to_bgr(self._pending), None
+                self._frame, self._pending = nv12_to_bgr(self._pending, self._full_range), None
                 if not self._announced:
                     self._announced = True
                     print(f"[camera] streaming {self._frame.shape[1]}x{self._frame.shape[0]} from index {self.index} (native)", flush=True)
