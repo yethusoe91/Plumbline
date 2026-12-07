@@ -1,9 +1,12 @@
+import subprocess
 import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH).parent
+TAG = subprocess.run(["git", "describe", "--tags", "--abbrev=0"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
+VERSION = TAG.lstrip("v") or "0"
 
 datas, binaries, hidden = [], [], ["menubar", "plumbline"]
 for pkg in ("mediapipe",):
@@ -34,8 +37,8 @@ if sys.platform == "darwin":
         icon=str(ROOT / "build" / "Plumbline.icns"),
         bundle_identifier="com.plumbline.app",
         info_plist={
-            "CFBundleShortVersionString": "1.0",
-            "CFBundleVersion": "1.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
             "LSMinimumSystemVersion": "12.0",
             "LSUIElement": True,
             "NSCameraUsageDescription": "Plumbline watches your sitting posture. Video stays on this Mac.",
